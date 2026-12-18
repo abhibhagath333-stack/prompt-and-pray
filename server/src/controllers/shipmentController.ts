@@ -10,6 +10,7 @@ import {
   calculateShipmentRiskScore,
 } from '../services/riskScoringService.js';
 import { syncInventoryForShipment } from '../services/inventorySyncService.js';
+import { inventoryMonitorService } from '../services/inventoryMonitorService.js';
 import { InventoryItem } from '../models/InventoryItem.js';
 import { ReplenishmentRecord } from '../models/ReplenishmentRecord.js';
 import { Supplier, type ISupplier } from '../models/Supplier.js';
@@ -237,6 +238,7 @@ export async function createShipment(
 
     if (created.targetInventoryProductId) {
       await syncInventoryForShipment(created, io, 'shipment_sync');
+      await inventoryMonitorService.runSweep('event_sync', io).catch(() => undefined);
     } else {
       emitSupplierEvent(io, {
         supplierId: created.supplierId ?? null,
@@ -350,6 +352,7 @@ export async function updateShipment(
 
     if (existing.targetInventoryProductId) {
       await syncInventoryForShipment(existing, io, 'shipment_sync');
+      await inventoryMonitorService.runSweep('event_sync', io).catch(() => undefined);
     } else {
       emitSupplierEvent(io, {
         supplierId: existing.supplierId ?? null,
@@ -439,6 +442,7 @@ export async function updateShipmentStatus(
 
     if (existing.targetInventoryProductId) {
       await syncInventoryForShipment(existing, io, 'shipment_sync');
+      await inventoryMonitorService.runSweep('event_sync', io).catch(() => undefined);
     } else {
       emitSupplierEvent(io, {
         supplierId: existing.supplierId ?? null,
@@ -566,6 +570,10 @@ export async function deleteShipment(
       shipmentId: deleted.shipmentId,
       confirmedOnce: { $ne: true },
     });
+
+    if (deleted.targetInventoryProductId) {
+      await inventoryMonitorService.runSweep('event_sync', io).catch(() => undefined);
+    }
 
     emitSupplierEvent(io, {
       supplierId: deleted.supplierId ?? null,

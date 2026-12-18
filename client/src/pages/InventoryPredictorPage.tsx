@@ -1,18 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertOctagon,
   AlertTriangle,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  BellRing,
   Boxes,
   CheckCircle2,
   ClipboardCheck,
   IndianRupee,
   PackageCheck,
   RefreshCw,
+  RotateCcw,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   TrendingDown,
   Truck,
@@ -31,11 +34,19 @@ import {
 } from 'recharts';
 import {
   ApiError,
+  acknowledgeInventoryAlert,
   adjustInventoryStock,
+  confirmAlertProposal,
   confirmReplenishmentReceipt,
   createReplenishmentOrder,
+  fetchInventoryAlerts,
   fetchInventoryList,
   fetchInventoryOverview,
+  fetchMonitorStatus,
+  reopenInventoryAlert,
+  resolveInventoryAlert,
+  triggerMonitorScan,
+  updateMonitorPolicy,
 } from '@/lib/api';
 import { formatDateTime, formatInr, formatIstDate, formatNumber } from '@/lib/utils';
 import { useAppState } from '@/context/AppStateContext';
@@ -47,6 +58,11 @@ import {
   type InventoryOverviewData,
   type InventoryRiskCategory,
 } from '@/types/inventory';
+import type {
+  InventoryAlertRecord,
+  InventoryAlertStatus,
+  MonitorStatusSnapshot,
+} from '@/types/automation';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -86,17 +102,26 @@ export function InventoryPredictorPage() {
   const { lastMutationVersion, notifyDataChanged } = useAppState();
   const { toast } = useToast();
 
+  const [searchParams] = useSearchParams();
+  const initialTabParam = searchParams.get('tab');
+
   const [reviewPeriodDays, setReviewPeriodDays] = useState(14);
   const [overview, setOverview] = useState<InventoryOverviewData | null>(null);
   const [items, setItems] = useState<InventoryItemRecord[]>([]);
   const [warehouses, setWarehouses] = useState<string[]>([]);
+  const [monitorStatus, setMonitorStatus] = useState<MonitorStatusSnapshot | null>(null);
+  const [inventoryAlerts, setInventoryAlerts] = useState<InventoryAlertRecord[]>([]);
+  const [alertStatusFilter, setAlertStatusFilter] = useState<'All' | InventoryAlertStatus>('All');
+  const [scanBusy, setScanBusy] = useState(false);
 
   const [search, setSearch] = useState('');
   const [riskFilter, setRiskFilter] = useState<'All' | InventoryRiskCategory>('All');
   const [warehouseFilter, setWarehouseFilter] = useState('All');
   const [sortBy, setSortBy] = useState<SortField>('daysRemaining');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
-  const [activeTab, setActiveTab] = useState<'table' | 'predictions' | 'recommendations'>('table');
+  const [activeTab, setActiveTab] = useState<
+    'table' | 'predictions' | 'recommendations' | 'monitor'
+  >(initialTabParam === 'monitor' ? 'monitor' : 'table');
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ message: string; code?: string } | null>(null);
@@ -116,7 +141,7 @@ export function InventoryPredictorPage() {
       if (!silent) setLoading(true);
       setError(null);
       try {
-        const [ov, listRes] = await Promise.all([
+        const [ov, listRes, monRes, alertRes] = await Promise.all([
           fetchInventoryOverview(reviewPeriodDays),
           fetchInventoryList({
             search,
@@ -127,10 +152,14 @@ export function InventoryPredictorPage() {
             sortOrder,
             limit: 50,
           }),
+          fetchMonitorStatus().catch(() => null),
+          fetchInventoryAlerts({ status: alertStatusFilter }).catch(() => null),
         ]);
         setOverview(ov);
         setItems(listRes.items);
         setWarehouses(listRes.meta.warehouses || []);
+        if (monRes) setMonitorStatus(monRes);
+        if (alertRes) setInventoryAlerts(alertRes.alerts);
       } catch (err) {
         if (err instanceof ApiError) {
           setError({ message: err.message, code: err.code });
@@ -141,7 +170,7 @@ export function InventoryPredictorPage() {
         if (!silent) setLoading(false);
       }
     },
-    [reviewPeriodDays, search, riskFilter, warehouseFilter, sortBy, sortOrder]
+    [reviewPeriodDays, search, riskFilter, warehouseFilter, sortBy, sortOrder, alertStatusFilter]
   );
 
   useEffect(() => {
@@ -570,6 +599,9 @@ export function InventoryPredictorPage() {
             </TabsTrigger>
             <TabsTrigger value="recommendations">
               Restock Recommendations ({visibleRecommendations.length})
+            </TabsTrigger>
+            <TabsTrigger value="monitor">
+              Automated Monitor ({monitorStatus?.counts.active ?? 0} Active)
             </TabsTrigger>
           </TabsList>
 
@@ -1042,6 +1074,386 @@ export function InventoryPredictorPage() {
                         </Button>
                       </div>
                     </div>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+        </TabsContent>
+
+        {/* TAB 4: AUTOMATED INVENTORY MONITOR & ALERT LIFECYCLE */}
+        <TabsContent value="monitor" className="space-y-4">
+          <Card>
+            <CardContent className="p-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    SCHEDULER: {monitorStatus?.policy.enabled ? 'ENABLED' : 'PAUSED'} · EVERY{' '}
+                    {monitorStatus?.policy.intervalSeconds ?? 60}s
+                  </span>
+                  <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                    Auto-Dispatch Disabled (Manual Confirmation Required)
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600">
+                  Recovery hysteresis buffer:{' '}
+                  <strong className="font-mono">+{monitorStatus?.policy.recoveryBufferPct ?? 15}%</strong>{' '}
+                  above Reorder Point &bull; Interval:{' '}
+                  <strong className="font-mono">{monitorStatus?.policy.intervalSeconds ?? 60}s</strong>{' '}
+                  &bull; Last scan:{' '}
+                  {monitorStatus?.policy.lastRunAt
+                    ? formatDateTime(monitorStatus.policy.lastRunAt)
+                    : 'Not run yet'}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="text-xs font-medium text-slate-700" htmlFor="monitor-interval-select">
+                  Scan Interval:
+                </label>
+                <select
+                  id="monitor-interval-select"
+                  aria-label="Scan Interval"
+                  value={String(monitorStatus?.policy.intervalSeconds ?? 60)}
+                  onChange={async (e) => {
+                    const nextInterval = Number(e.target.value);
+                    try {
+                      const next = await updateMonitorPolicy({ intervalSeconds: nextInterval });
+                      setMonitorStatus(next);
+                      toast({
+                        variant: 'info',
+                        title: 'Scan Interval Updated',
+                        description: `Monitor scheduler interval set to ${next.policy.intervalSeconds}s.`,
+                      });
+                    } catch (err) {
+                      toast({
+                        variant: 'error',
+                        title: 'Interval update failed',
+                        description:
+                          err instanceof Error ? err.message : 'Unable to update scan interval.',
+                      });
+                    }
+                  }}
+                  className="h-8 rounded-md border border-input bg-white px-2 text-xs font-medium text-slate-700"
+                >
+                  <option value="15">15s</option>
+                  <option value="30">30s</option>
+                  <option value="60">60s</option>
+                  <option value="120">120s</option>
+                  <option value="300">300s</option>
+                </select>
+                <Button
+                  size="sm"
+                  variant={monitorStatus?.policy.enabled ? 'outline' : 'default'}
+                  onClick={async () => {
+                    if (!monitorStatus) return;
+                    try {
+                      const next = await updateMonitorPolicy({
+                        enabled: !monitorStatus.policy.enabled,
+                      });
+                      setMonitorStatus(next);
+                      toast({
+                        variant: 'info',
+                        title: next.policy.enabled ? 'Monitor Enabled' : 'Monitor Paused',
+                        description: next.policy.enabled
+                          ? `Scheduled scans running every ${next.policy.intervalSeconds}s.`
+                          : 'Automatic scheduled scans paused; manual scan still available.',
+                      });
+                    } catch (err) {
+                      toast({
+                        variant: 'error',
+                        title: 'Policy update failed',
+                        description: err instanceof Error ? err.message : 'Unable to update policy.',
+                      });
+                    }
+                  }}
+                >
+                  {monitorStatus?.policy.enabled ? 'Pause Scheduler' : 'Enable Scheduler'}
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={scanBusy}
+                  onClick={async () => {
+                    setScanBusy(true);
+                    try {
+                      const res = await triggerMonitorScan();
+                      toast({
+                        variant: 'success',
+                        title: 'Inventory Scan Complete',
+                        description: res.run
+                          ? `Scanned ${res.run.itemsScanned} SKUs (${res.run.alertsCreated} new, ${res.run.alertsAutoResolved} auto-resolved, ${res.run.proposalsDrafted} draft proposals).`
+                          : 'Scan already in flight.',
+                      });
+                      notifyDataChanged();
+                      await loadData(true);
+                    } catch (err) {
+                      toast({
+                        variant: 'error',
+                        title: 'Scan failed',
+                        description: err instanceof Error ? err.message : 'Monitor sweep failed.',
+                      });
+                    } finally {
+                      setScanBusy(false);
+                    }
+                  }}
+                >
+                  <BellRing className="h-3.5 w-3.5" />
+                  {scanBusy ? 'Scanning...' : 'Run Scan Now'}
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs text-slate-600">
+              <span>
+                Active: <strong className="text-red-700">{monitorStatus?.counts.active ?? 0}</strong>
+              </span>
+              <span>&bull;</span>
+              <span>
+                Acknowledged:{' '}
+                <strong className="text-amber-700">{monitorStatus?.counts.acknowledged ?? 0}</strong>
+              </span>
+              <span>&bull;</span>
+              <span>
+                Resolved:{' '}
+                <strong className="text-emerald-700">{monitorStatus?.counts.resolved ?? 0}</strong>
+              </span>
+              <span>&bull;</span>
+              <span>
+                Draft Proposals:{' '}
+                <strong className="text-blue-700">{monitorStatus?.counts.draftProposals ?? 0}</strong>
+              </span>
+            </div>
+
+            <select
+              value={alertStatusFilter}
+              onChange={(e) => setAlertStatusFilter(e.target.value as 'All' | InventoryAlertStatus)}
+              className="h-8 rounded-md border border-input bg-white px-2.5 text-xs font-medium text-slate-700"
+            >
+              <option value="All">All Alert States</option>
+              <option value="Active">Active Only</option>
+              <option value="Acknowledged">Acknowledged Only</option>
+              <option value="Resolved">Resolved Only</option>
+            </select>
+          </div>
+
+          {inventoryAlerts.length === 0 ? (
+            <EmptyState
+              icon={CheckCircle2}
+              title="No inventory monitor alerts"
+              description='Click "Run Scan Now" to evaluate all warehouse SKUs and delayed/missing replenishments.'
+            />
+          ) : (
+            <div className="space-y-3">
+              {inventoryAlerts.map((alert) => (
+                <Card
+                  key={alert.alertId}
+                  className={
+                    alert.status === 'Resolved'
+                      ? 'border-l-4 border-l-emerald-500 opacity-85'
+                      : alert.severity === 'Critical'
+                        ? 'border-l-4 border-l-red-600'
+                        : 'border-l-4 border-l-amber-500'
+                  }
+                >
+                  <CardContent className="p-4 space-y-3">
+                    <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs font-bold text-primary">
+                            {alert.alertId}
+                          </span>
+                          <span
+                            className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
+                              alert.status === 'Active'
+                                ? 'bg-red-100 text-red-800'
+                                : alert.status === 'Acknowledged'
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-emerald-100 text-emerald-800'
+                            }`}
+                          >
+                            {alert.status}
+                          </span>
+                          <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                            {alert.alertType} ({alert.severity})
+                          </span>
+                        </div>
+                        <h4 className="text-sm font-semibold text-slate-900">
+                          {alert.productName} &bull; {alert.warehouse}
+                        </h4>
+                        <p className="text-xs text-slate-600">
+                          Available:{' '}
+                          <strong className="font-mono">
+                            {formatNumber(alert.availableStock)} {alert.quantityUnit}
+                          </strong>{' '}
+                          (ROP: <span className="font-mono">{formatNumber(alert.reorderPoint)}</span>,
+                          Recovery Target:{' '}
+                          <span className="font-mono">{formatNumber(alert.recoveryTargetStock)}</span>)
+                          &bull; Incoming:{' '}
+                          <span className="font-mono">{formatNumber(alert.incomingStock)}</span>
+                        </p>
+                        <ul className="list-disc pl-4 text-xs text-slate-600 space-y-0.5">
+                          {alert.reasons.map((r, i) => (
+                            <li key={i}>{r}</li>
+                          ))}
+                        </ul>
+                        {alert.status === 'Acknowledged' && alert.acknowledgementNote && (
+                          <p className="text-[11px] text-amber-800">
+                            Ack by {alert.acknowledgedBy}: {alert.acknowledgementNote}
+                          </p>
+                        )}
+                        {alert.status === 'Resolved' && alert.resolutionNote && (
+                          <p className="text-[11px] text-emerald-800">
+                            Resolved ({alert.resolutionType}): {alert.resolutionNote}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap gap-2 shrink-0">
+                        {alert.status === 'Active' && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busyId === alert.alertId}
+                            onClick={async () => {
+                              setBusyId(alert.alertId);
+                              try {
+                                await acknowledgeInventoryAlert(alert.alertId);
+                                toast({
+                                  variant: 'info',
+                                  title: 'Alert acknowledged',
+                                  description: `${alert.alertId} marked Acknowledged.`,
+                                });
+                                notifyDataChanged();
+                                await loadData(true);
+                              } finally {
+                                setBusyId(null);
+                              }
+                            }}
+                          >
+                            Acknowledge
+                          </Button>
+                        )}
+                        {alert.status !== 'Resolved' ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busyId === alert.alertId}
+                            onClick={async () => {
+                              setBusyId(alert.alertId);
+                              try {
+                                await resolveInventoryAlert(alert.alertId);
+                                toast({
+                                  variant: 'success',
+                                  title: 'Alert resolved',
+                                  description: `${alert.alertId} manually resolved.`,
+                                });
+                                notifyDataChanged();
+                                await loadData(true);
+                              } finally {
+                                setBusyId(null);
+                              }
+                            }}
+                          >
+                            Resolve
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busyId === alert.alertId}
+                            onClick={async () => {
+                              setBusyId(alert.alertId);
+                              try {
+                                await reopenInventoryAlert(alert.alertId);
+                                toast({
+                                  variant: 'info',
+                                  title: 'Alert reopened',
+                                  description: `${alert.alertId} returned to Active.`,
+                                });
+                                notifyDataChanged();
+                                await loadData(true);
+                              } catch (err) {
+                                toast({
+                                  variant: 'error',
+                                  title: 'Reopen failed',
+                                  description:
+                                    err instanceof Error ? err.message : 'Cannot reopen alert.',
+                                });
+                              } finally {
+                                setBusyId(null);
+                              }
+                            }}
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            Reopen
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
+                    {alert.replenishmentProposal?.proposalStatus === 'Draft' && (
+                      <div className="flex flex-col gap-2 rounded-lg border border-blue-200 bg-blue-50/50 p-3 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="text-xs">
+                          <span className="font-semibold text-blue-950">
+                            Draft Replenishment Proposal (Manual Confirmation Required):
+                          </span>{' '}
+                          <span className="font-mono font-bold text-slate-900">
+                            +{formatNumber(alert.replenishmentProposal.suggestedOrderQty)}{' '}
+                            {alert.quantityUnit}
+                          </span>{' '}
+                          via <strong>{alert.replenishmentProposal.suggestedSupplierName}</strong> (
+                          {formatInr(alert.replenishmentProposal.estimatedCostInr)})
+                          <p className="text-[11px] text-slate-600 mt-0.5">
+                            {alert.replenishmentProposal.reason}
+                          </p>
+                        </div>
+                        <Button
+                          size="sm"
+                          disabled={busyId === alert.alertId}
+                          onClick={async () => {
+                            setBusyId(alert.alertId);
+                            try {
+                              const res = await confirmAlertProposal(alert.alertId);
+                              toast({
+                                variant: 'success',
+                                title: `Proposal Confirmed (${res.shipment.shipmentId})`,
+                                description: `Dispatched ${formatNumber(res.shipment.quantity)} ${alert.quantityUnit} via ${res.shipment.supplierName}.`,
+                              });
+                              notifyDataChanged();
+                              await loadData(true);
+                            } catch (err) {
+                              toast({
+                                variant: 'error',
+                                title: 'Proposal confirmation failed',
+                                description:
+                                  err instanceof Error ? err.message : 'Cannot confirm proposal.',
+                              });
+                            } finally {
+                              setBusyId(null);
+                            }
+                          }}
+                        >
+                          <Truck className="h-3.5 w-3.5" />
+                          Confirm &amp; Dispatch
+                        </Button>
+                      </div>
+                    )}
+
+                    {alert.replenishmentProposal?.proposalStatus === 'Confirmed' && (
+                      <div className="rounded border border-emerald-200 bg-emerald-50/60 px-3 py-1.5 text-xs text-emerald-900">
+                        Confirmed &amp; dispatched as shipment{' '}
+                        <Link
+                          to={`/shipments/${alert.replenishmentProposal.confirmedShipmentId}`}
+                          className="font-mono font-bold underline"
+                        >
+                          {alert.replenishmentProposal.confirmedShipmentId}
+                        </Link>
+                        .
+                      </div>
+                    )}
                   </CardContent>
                 </Card>
               ))}

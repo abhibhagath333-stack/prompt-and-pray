@@ -10,6 +10,7 @@ import {
   type SimulationStateSnapshot,
 } from '../sockets/trackingSocket.js';
 import { syncInventoryForShipment } from './inventorySyncService.js';
+import { inventoryMonitorService } from './inventoryMonitorService.js';
 
 interface SimStep {
   kind: 'location' | 'delay' | 'resume' | 'deliver';
@@ -295,6 +296,7 @@ class SimulationService {
 
       if (shipment.targetInventoryProductId) {
         await syncInventoryForShipment(shipment, io, 'simulator');
+        await inventoryMonitorService.runSweep('event_sync', io).catch(() => undefined);
       } else if (step.kind !== 'location') {
         emitSupplierEvent(io, {
           supplierId: shipment.supplierId ?? null,

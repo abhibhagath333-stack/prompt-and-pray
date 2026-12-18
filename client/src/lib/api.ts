@@ -29,6 +29,20 @@ import type {
   SuppliersOverviewData,
   SupplierStatus,
 } from '@/types/supplier';
+import type {
+  InventoryAlertRecord,
+  InventoryAlertStatus,
+  MonitorRunSummary,
+  MonitorStatusSnapshot,
+} from '@/types/automation';
+import type {
+  MultiStopOptimizationResponse,
+  OptimizeMultiRoutePayload,
+  RecommendRoutePayload,
+  RouteVehiclesCatalogResponse,
+  SavedRoutePlanRecord,
+  SingleRouteRecommendationResponse,
+} from '@/types/route';
 
 export const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 
@@ -566,5 +580,201 @@ export async function fetchSupplierRecommendations(
     success: boolean;
     data: { recommendations: SupplierCandidateRecommendation[] };
   }>(`/api/suppliers/recommendations/${encodeURIComponent(productId)}`);
+  return res.data;
+}
+
+// ==========================================
+// Checkpoint 4 (Stage 4.1): Automated Inventory Monitor APIs
+// ==========================================
+
+export async function fetchMonitorStatus(): Promise<MonitorStatusSnapshot> {
+  const res = await requestJson<{ success: boolean; data: MonitorStatusSnapshot }>(
+    '/api/automation/inventory/status'
+  );
+  return res.data;
+}
+
+export async function updateMonitorPolicy(payload: {
+  enabled?: boolean;
+  intervalSeconds?: number;
+  recoveryBufferPct?: number;
+}): Promise<MonitorStatusSnapshot> {
+  const res = await requestJson<{ success: boolean; data: MonitorStatusSnapshot }>(
+    '/api/automation/inventory/policy',
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.data;
+}
+
+export async function triggerMonitorScan(): Promise<{
+  run: MonitorRunSummary | null;
+  status: MonitorStatusSnapshot;
+}> {
+  const res = await requestJson<{
+    success: boolean;
+    data: { run: MonitorRunSummary | null; status: MonitorStatusSnapshot };
+  }>('/api/automation/inventory/scan', {
+    method: 'POST',
+  });
+  return res.data;
+}
+
+export async function fetchInventoryAlerts(params?: {
+  status?: 'All' | InventoryAlertStatus;
+  severity?: 'All' | 'Warning' | 'Critical';
+}): Promise<{ alerts: InventoryAlertRecord[]; counts: MonitorStatusSnapshot['counts'] }> {
+  const qs = new URLSearchParams();
+  if (params?.status) qs.set('status', params.status);
+  if (params?.severity) qs.set('severity', params.severity);
+  const query = qs.toString();
+  const res = await requestJson<{
+    success: boolean;
+    data: InventoryAlertRecord[];
+    meta: { total: number; counts: MonitorStatusSnapshot['counts'] };
+  }>(`/api/automation/inventory/alerts${query ? `?${query}` : ''}`);
+  return { alerts: res.data, counts: res.meta.counts };
+}
+
+export async function acknowledgeInventoryAlert(
+  alertId: string,
+  acknowledgedBy = 'Operations Operator',
+  note?: string
+): Promise<InventoryAlertRecord> {
+  const res = await requestJson<{ success: boolean; data: InventoryAlertRecord }>(
+    `/api/automation/inventory/alerts/${encodeURIComponent(alertId)}/acknowledge`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ acknowledgedBy, ...(note ? { note } : {}) }),
+    }
+  );
+  return res.data;
+}
+
+export async function resolveInventoryAlert(
+  alertId: string,
+  resolvedBy = 'Operations Operator',
+  resolutionNote?: string
+): Promise<InventoryAlertRecord> {
+  const res = await requestJson<{ success: boolean; data: InventoryAlertRecord }>(
+    `/api/automation/inventory/alerts/${encodeURIComponent(alertId)}/resolve`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ resolvedBy, ...(resolutionNote ? { resolutionNote } : {}) }),
+    }
+  );
+  return res.data;
+}
+
+export async function reopenInventoryAlert(alertId: string): Promise<InventoryAlertRecord> {
+  const res = await requestJson<{ success: boolean; data: InventoryAlertRecord }>(
+    `/api/automation/inventory/alerts/${encodeURIComponent(alertId)}/reopen`,
+    {
+      method: 'PATCH',
+    }
+  );
+  return res.data;
+}
+
+export async function confirmAlertProposal(
+  alertId: string,
+  confirmedBy = 'Inventory Manager'
+): Promise<{ alert: InventoryAlertRecord; shipment: Shipment }> {
+  const res = await requestJson<{
+    success: boolean;
+    data: { alert: InventoryAlertRecord; shipment: Shipment };
+  }>(`/api/automation/inventory/alerts/${encodeURIComponent(alertId)}/confirm-proposal`, {
+    method: 'POST',
+    body: JSON.stringify({ confirmedBy }),
+  });
+  return res.data;
+}
+
+// ==========================================
+// Checkpoint 4 (Stage 4.2A): Route Optimizer API
+// ==========================================
+
+export async function recommendSingleRoute(
+  payload: RecommendRoutePayload
+): Promise<SingleRouteRecommendationResponse> {
+  const res = await requestJson<{
+    success: boolean;
+    data: SingleRouteRecommendationResponse;
+  }>('/api/routes/recommend', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+// ==========================================
+// Checkpoint 4 (Stage 4.2B): Multi-Stop Route Optimizer API
+// ==========================================
+
+export async function fetchRouteVehiclesCatalog(): Promise<RouteVehiclesCatalogResponse> {
+  const res = await requestJson<{ success: boolean; data: RouteVehiclesCatalogResponse }>(
+    '/api/routes/vehicles'
+  );
+  return res.data;
+}
+
+export async function optimizeMultiStopRoute(
+  payload: OptimizeMultiRoutePayload
+): Promise<MultiStopOptimizationResponse> {
+  const res = await requestJson<{
+    success: boolean;
+    data: MultiStopOptimizationResponse;
+  }>('/api/routes/optimize-multi', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function fetchSavedRoutePlans(limit = 10): Promise<SavedRoutePlanRecord[]> {
+  const res = await requestJson<{ success: boolean; data: SavedRoutePlanRecord[] }>(
+    `/api/routes/plans?limit=${limit}`
+  );
+  return res.data;
+}
+
+export async function saveRoutePlan(
+  plan: MultiStopOptimizationResponse,
+  status: 'Draft' | 'Confirmed' = 'Confirmed',
+  confirmedBy = 'Logistics Coordinator'
+): Promise<SavedRoutePlanRecord> {
+  const res = await requestJson<{ success: boolean; data: SavedRoutePlanRecord }>(
+    '/api/routes/plans',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        origin: plan.origin,
+        orderedStops: plan.orderedStops,
+        returnToOrigin: plan.returnToOrigin,
+        vehicleKey: plan.vehicleKey,
+        vehicleLabel: plan.vehicleLabel,
+        vehicleCapacityKg: plan.vehicleCapacityKg,
+        estimatedTotalWeightKg: plan.estimatedTotalWeightKg,
+        capacityUtilizationPct: plan.capacityUtilizationPct,
+        exceedsCapacity: plan.exceedsCapacity,
+        excessWeightKg: plan.excessWeightKg,
+        weightAssumptionNote: plan.weightAssumptionNote,
+        totalDistanceKm: plan.totalDistanceKm,
+        baselineDistanceKm: plan.baselineDistanceKm,
+        distanceSavedKm: plan.distanceSavedKm,
+        totalDurationMinutes: plan.totalDurationMinutes,
+        estimatedFreightCostInr: plan.estimatedFreightCostInr,
+        freightRateInrPerKm: plan.freightRateInrPerKm,
+        routingSource: plan.routingSource,
+        isActualRoadGeometry: plan.isActualRoadGeometry,
+        provenance: plan.provenance,
+        geometry: plan.geometry,
+        status,
+        confirmedBy,
+      }),
+    }
+  );
   return res.data;
 }

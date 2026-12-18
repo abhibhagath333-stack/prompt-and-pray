@@ -5,6 +5,7 @@ import {
   ApiError,
   fetchAlerts,
   fetchHealth,
+  fetchMonitorStatus,
   fetchSimulationStatus,
   startSimulation,
   stopSimulation,
@@ -55,6 +56,7 @@ interface AppStateContextValue {
   health: HealthStatus | null;
   alerts: SupplyAlert[];
   alertsMeta: { total: number; criticalCount: number; warningCount: number };
+  inventoryAlertsCount: number;
   refreshGlobalStatus: () => Promise<void>;
   lastMutationVersion: number;
   latestSocketEvent: ShipmentSocketEventPayload | null;
@@ -80,6 +82,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [alerts, setAlerts] = useState<SupplyAlert[]>([]);
   const [alertsMeta, setAlertsMeta] = useState({ total: 0, criticalCount: 0, warningCount: 0 });
+  const [inventoryAlertsCount, setInventoryAlertsCount] = useState(0);
   const [lastMutationVersion, setLastMutationVersion] = useState(0);
   const [latestSocketEvent, setLatestSocketEvent] = useState<ShipmentSocketEventPayload | null>(
     null
@@ -110,17 +113,23 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       setSimulationState(simStatus);
 
       if (healthData.database.connected) {
-        const res = await fetchAlerts();
+        const [res, monStatus] = await Promise.all([
+          fetchAlerts(),
+          fetchMonitorStatus().catch(() => null),
+        ]);
         setAlerts(res.alerts);
         setAlertsMeta(res.meta);
+        setInventoryAlertsCount(monStatus?.counts.active ?? 0);
       } else {
         setAlerts([]);
         setAlertsMeta({ total: 0, criticalCount: 0, warningCount: 0 });
+        setInventoryAlertsCount(0);
       }
     } catch {
       setHealth(null);
       setAlerts([]);
       setAlertsMeta({ total: 0, criticalCount: 0, warningCount: 0 });
+      setInventoryAlertsCount(0);
     }
   }, []);
 
@@ -309,6 +318,29 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     };
     socket.on('supplier:updated', handleSupplierSocket);
 
+    const handleMonitorSocket = (payload: {
+      eventId?: string;
+      summary?: {
+        activeAlerts?: number;
+        alertsCreated?: number;
+        alertsAutoResolved?: number;
+      };
+    }) => {
+      if (!recordAndDeduplicateById(payload?.eventId)) return;
+      if (payload.summary?.activeAlerts !== undefined) {
+        setInventoryAlertsCount(payload.summary.activeAlerts);
+      }
+      setLastMutationVersion((v) => v + 1);
+      if ((payload.summary?.alertsCreated ?? 0) > 0) {
+        toast({
+          variant: 'warning',
+          title: 'Automated Inventory Alert',
+          description: `${payload.summary?.alertsCreated} new stock/replenishment alert(s) detected by monitor.`,
+        });
+      }
+    };
+    socket.on('inventory:monitorUpdated', handleMonitorSocket);
+
     return () => {
       socket.disconnect();
     };
@@ -377,6 +409,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         health,
         alerts,
         alertsMeta,
+        inventoryAlertsCount,
         refreshGlobalStatus,
         lastMutationVersion,
         latestSocketEvent,

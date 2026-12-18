@@ -2,12 +2,39 @@ import { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import { HUB_PRESETS } from '@/lib/hubs';
 import type { Coordinates, Shipment, ShipmentStatus } from '@/types/shipment';
+import type { MultiStopOptimizedStop, RouteGeoJsonGeometry } from '@/types/route';
+
+export interface RouteOverlay {
+  routeIndex: number;
+  label: string;
+  isSelected: boolean;
+  routingSource: 'OSRM_OSM' | 'CORRIDOR_FALLBACK';
+  distanceKm: number;
+  durationMinutes: number | null;
+  geometry: RouteGeoJsonGeometry | null;
+}
+
+export interface RouteEndpointsOverlay {
+  origin: { label: string; coordinates: Coordinates };
+  destination: { label: string; coordinates: Coordinates };
+}
+
+export interface MultiStopMapOverlay {
+  origin: { label: string; coordinates: Coordinates };
+  orderedStops: MultiStopOptimizedStop[];
+  routingSource: 'OSRM_OSM' | 'CORRIDOR_FALLBACK';
+  geometry: RouteGeoJsonGeometry | null;
+  returnToOrigin: boolean;
+}
 
 interface ShipmentMapProps {
   shipments: Shipment[];
   selectedShipmentId?: string | null;
   onSelectShipment?: (shipmentId: string) => void;
   simulatedCoordinates?: Record<string, Coordinates>;
+  routeOverlays?: RouteOverlay[];
+  routeEndpoints?: RouteEndpointsOverlay | null;
+  multiStopOverlay?: MultiStopMapOverlay | null;
   heightClassName?: string;
 }
 
@@ -29,6 +56,9 @@ export function ShipmentMap({
   selectedShipmentId,
   onSelectShipment,
   simulatedCoordinates,
+  routeOverlays,
+  routeEndpoints,
+  multiStopOverlay,
   heightClassName = 'h-[480px]',
 }: ShipmentMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -60,7 +90,13 @@ export function ShipmentMap({
     layerGroupRef.current = group;
 
     return () => {
-      map.remove();
+      try {
+        map.stop();
+        map.off();
+        map.remove();
+      } catch {
+        // Ignore teardown race if Leaflet pane already unmounted
+      }
       mapRef.current = null;
       layerGroupRef.current = null;
     };
@@ -201,11 +237,142 @@ export function ShipmentMap({
         map.fitBounds(bounds, {
           padding: [55, 55],
           maxZoom: 7,
-          animate: true,
+          animate: false,
         });
       }
     });
-  }, [shipments, selectedShipmentId, onSelectShipment, simulatedCoordinates]);
+
+    // Checkpoint 4 (Stage 4.2A): Backward-compatible single-route GeoJSON overlays
+    if (routeEndpoints) {
+      const { origin, destination } = routeEndpoints;
+      L.circleMarker([origin.coordinates.lat, origin.coordinates.lng], {
+        radius: 7.5,
+        color: '#0B162C',
+        fillColor: '#FFFFFF',
+        fillOpacity: 1,
+        weight: 3,
+      })
+        .bindTooltip(`Origin: ${origin.label}`, { permanent: false, direction: 'top' })
+        .addTo(group);
+
+      L.circleMarker([destination.coordinates.lat, destination.coordinates.lng], {
+        radius: 7.5,
+        color: '#059669',
+        fillColor: '#ECFDF5',
+        fillOpacity: 1,
+        weight: 3,
+      })
+        .bindTooltip(`Destination: ${destination.label}`, { permanent: false, direction: 'top' })
+        .addTo(group);
+
+      const boundCoords: L.LatLngExpression[] = [
+        [origin.coordinates.lat, origin.coordinates.lng],
+        [destination.coordinates.lat, destination.coordinates.lng],
+      ];
+
+      (routeOverlays || []).forEach((overlay) => {
+        if (overlay.routingSource === 'OSRM_OSM' && overlay.geometry?.coordinates?.length) {
+          const latLngs: L.LatLngExpression[] = overlay.geometry.coordinates.map(([lng, lat]) => [
+            lat,
+            lng,
+          ]);
+          const durText =
+            overlay.durationMinutes !== null
+              ? ` · ${Math.floor(overlay.durationMinutes / 60)}h ${overlay.durationMinutes % 60}m (Base OSRM)`
+              : '';
+          L.polyline(latLngs, {
+            color: overlay.isSelected ? '#2563EB' : '#7C3AED',
+            weight: overlay.isSelected ? 5 : 3.5,
+            opacity: overlay.isSelected ? 0.92 : 0.65,
+            dashArray: overlay.isSelected ? undefined : '8 6',
+          })
+            .bindTooltip(`${overlay.label}: ${overlay.distanceKm} km${durText}`, { sticky: true })
+            .addTo(group);
+
+          if (overlay.isSelected) {
+            latLngs.forEach((pt) => boundCoords.push(pt));
+          }
+        }
+      });
+
+      map.fitBounds(L.latLngBounds(boundCoords), {
+        padding: [55, 55],
+        maxZoom: 8,
+        animate: false,
+      });
+    }
+
+    // Checkpoint 4 (Stage 4.2B): Multi-stop numbered route overlay
+    if (multiStopOverlay) {
+      const boundCoords: L.LatLngExpression[] = [
+        [multiStopOverlay.origin.coordinates.lat, multiStopOverlay.origin.coordinates.lng],
+      ];
+
+      if (
+        multiStopOverlay.routingSource === 'OSRM_OSM' &&
+        multiStopOverlay.geometry?.coordinates?.length
+      ) {
+        const latLngs: L.LatLngExpression[] = multiStopOverlay.geometry.coordinates.map(
+          ([lng, lat]) => [lat, lng]
+        );
+        L.polyline(latLngs, {
+          color: '#2563EB',
+          weight: 4.5,
+          opacity: 0.9,
+        })
+          .bindTooltip('Optimized OSRM Multi-Stop Corridor', { sticky: true })
+          .addTo(group);
+        latLngs.forEach((pt) => boundCoords.push(pt));
+      }
+
+      const originIcon = L.divIcon({
+        className: 'chainsight-stop-pin',
+        html: `<div style="width:26px;height:26px;border-radius:9999px;background:#0B162C;color:#fff;border:2.5px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.35);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:11px;font-family:Inter,sans-serif;">O</div>`,
+        iconSize: [26, 26],
+        iconAnchor: [13, 13],
+      });
+      L.marker([multiStopOverlay.origin.coordinates.lat, multiStopOverlay.origin.coordinates.lng], {
+        icon: originIcon,
+      })
+        .bindTooltip(`Origin Hub: ${multiStopOverlay.origin.label}`, { direction: 'top' })
+        .addTo(group);
+
+      multiStopOverlay.orderedStops.forEach((stop) => {
+        boundCoords.push([stop.coordinates.lat, stop.coordinates.lng]);
+        const stopBg =
+          stop.locationSource === 'shipment_current_gps' ? '#D97706' : '#2563EB';
+        const stopIcon = L.divIcon({
+          className: 'chainsight-stop-pin',
+          html: `<div style="width:26px;height:26px;border-radius:9999px;background:${stopBg};color:#fff;border:2.5px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.35);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:11px;font-family:Inter,sans-serif;">${stop.sequence}</div>`,
+          iconSize: [26, 26],
+          iconAnchor: [13, 13],
+        });
+
+        const durPart =
+          stop.legDurationMinutes !== null ? ` · ${stop.legDurationMinutes}m` : '';
+        L.marker([stop.coordinates.lat, stop.coordinates.lng], { icon: stopIcon })
+          .bindTooltip(
+            `Stop #${stop.sequence}: ${stop.label} (${stop.legDistanceKm} km${durPart} · ${stop.estimatedWeightKg} kg est.)`,
+            { direction: 'top' }
+          )
+          .addTo(group);
+      });
+
+      map.fitBounds(L.latLngBounds(boundCoords), {
+        padding: [55, 55],
+        maxZoom: 7,
+        animate: false,
+      });
+    }
+  }, [
+    shipments,
+    selectedShipmentId,
+    onSelectShipment,
+    simulatedCoordinates,
+    routeOverlays,
+    routeEndpoints,
+    multiStopOverlay,
+  ]);
 
   return (
     <div

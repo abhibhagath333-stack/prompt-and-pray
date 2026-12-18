@@ -171,6 +171,39 @@ export function emitSupplierEvent(
   io.emit('supplier:updated', payload);
 }
 
+export type MonitorSocketEventName = 'inventory:monitorUpdated';
+
+export interface MonitorSocketPayload {
+  eventId: string;
+  eventType: MonitorSocketEventName;
+  timestamp: string;
+  trigger: 'scheduler' | 'manual_api' | 'event_sync' | 'alert_action';
+  summary?: {
+    activeAlerts?: number;
+    acknowledgedAlerts?: number;
+    criticalAlerts?: number;
+    alertsCreated?: number;
+    alertsAutoResolved?: number;
+    proposalsDrafted?: number;
+  };
+}
+
+export function emitMonitorEvent(
+  io: SocketIOServer | undefined,
+  data: Omit<MonitorSocketPayload, 'eventId' | 'eventType' | 'timestamp'>
+): void {
+  if (!io) return;
+
+  const payload: MonitorSocketPayload = {
+    eventId: crypto.randomUUID(),
+    eventType: 'inventory:monitorUpdated',
+    timestamp: new Date().toISOString(),
+    ...data,
+  };
+
+  io.emit('inventory:monitorUpdated', payload);
+}
+
 export function emitSimulationState(
   io: SocketIOServer | undefined,
   state: SimulationStateSnapshot

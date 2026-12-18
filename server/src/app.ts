@@ -10,6 +10,8 @@ import simulationRoutes from './routes/simulationRoutes.js';
 import assistantRoutes from './routes/assistantRoutes.js';
 import inventoryRoutes from './routes/inventoryRoutes.js';
 import supplierRoutes from './routes/supplierRoutes.js';
+import automationRoutes from './routes/automationRoutes.js';
+import routeRoutes from './routes/routeRoutes.js';
 import { notFoundHandler } from './middleware/notFound.js';
 import { errorHandler } from './middleware/errorHandler.js';
 
@@ -64,6 +66,8 @@ export function createApp() {
   app.use('/api/assistant', assistantRoutes);
   app.use('/api/inventory', inventoryRoutes);
   app.use('/api/suppliers', supplierRoutes);
+  app.use('/api/automation', automationRoutes);
+  app.use('/api/routes', routeRoutes);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

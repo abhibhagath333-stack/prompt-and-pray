@@ -6,6 +6,8 @@ export interface EnvConfig {
   clientOrigin: string;
   allowedOrigins: string[];
   mongoUri: string;
+  osrmBaseUrl: string;
+  demoFreightRateInrPerKm: number;
 }
 
 const configuredOrigins = (process.env.CLIENT_ORIGIN || 'http://localhost:5173')
@@ -29,4 +31,8 @@ export const env: EnvConfig = {
   clientOrigin: configuredOrigins[0] || 'http://localhost:5173',
   allowedOrigins: Array.from(new Set([...configuredOrigins, ...devLoopbackOrigins])),
   mongoUri: (process.env.MONGODB_URI || '').trim(),
+  osrmBaseUrl: (process.env.OSRM_BASE_URL || 'https://router.project-osrm.org')
+    .trim()
+    .replace(/\/+$/, ''),
+  demoFreightRateInrPerKm: Math.max(1, Number(process.env.DEMO_FREIGHT_RATE_INR_PER_KM) || 42),
 };

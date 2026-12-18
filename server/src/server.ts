@@ -4,6 +4,7 @@ import { createApp, isOriginAllowed } from './app.js';
 import { connectDatabase } from './config/db.js';
 import { env } from './config/env.js';
 import { registerTrackingSocket } from './sockets/trackingSocket.js';
+import { inventoryMonitorService } from './services/inventoryMonitorService.js';
 
 async function startServer(): Promise<void> {
   const app = createApp();
@@ -26,7 +27,10 @@ async function startServer(): Promise<void> {
   app.set('io', io);
   registerTrackingSocket(io);
 
-  await connectDatabase();
+  const dbConnected = await connectDatabase();
+  if (dbConnected) {
+    await inventoryMonitorService.start(io);
+  }
 
   httpServer.listen(env.port, () => {
     console.log(`[CHAIN SIGHT] Backend API + Socket.IO listening on http://localhost:${env.port}`);
@@ -34,6 +38,7 @@ async function startServer(): Promise<void> {
   });
 
   const shutdown = () => {
+    void inventoryMonitorService.stop();
     io.close();
     httpServer.close(() => {
       process.exit(0);

@@ -9,7 +9,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "seed": "tsx src/seed/runSeed.ts",
-    "test": "tsx --test tests/shipments.api.test.ts tests/realtime.socket.test.ts tests/intelligence.test.ts tests/india.dataset.test.ts tests/inventory.test.ts tests/suppliers.test.ts"
+    "test": "tsx --test tests/shipments.api.test.ts tests/realtime.socket.test.ts tests/intelligence.test.ts tests/india.dataset.test.ts tests/inventory.test.ts tests/suppliers.test.ts tests/monitor.test.ts tests/routes.test.ts"
   },
   "dependencies": {
     "cors": "^2.8.5",

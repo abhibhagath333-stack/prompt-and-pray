@@ -20,6 +20,7 @@ import {
   getEnrichedInventoryList,
   syncInventoryForShipment,
 } from '../services/inventorySyncService.js';
+import { inventoryMonitorService } from '../services/inventoryMonitorService.js';
 import {
   INDIAN_CITY_HUBS,
   calculateRoadDistanceKm,
@@ -546,6 +547,8 @@ export async function adjustInventoryStock(
       });
     }
 
+    await inventoryMonitorService.runSweep('event_sync', io).catch(() => undefined);
+
     res.status(200).json({
       success: true,
       message: `Stock adjustment (${adjustmentType}) applied to ${item.productId}.`,
@@ -690,6 +693,7 @@ export async function createReplenishmentOrder(
     const io = getIo(req);
     emitShipmentEvent(io, 'shipment:created', shipment.toObject());
     const syncedInventory = await syncInventoryForShipment(shipment, io, 'shipment_sync');
+    await inventoryMonitorService.runSweep('event_sync', io).catch(() => undefined);
 
     res.status(201).json({
       success: true,
@@ -711,12 +715,14 @@ export async function confirmInventoryReceipt(
 ): Promise<void> {
   try {
     const { shipmentId, receivedBy, receivedQuantity } = req.body as ConfirmReceiptInput;
+    const io = getIo(req);
     const result = await confirmReplenishmentReceipt(
       shipmentId,
       receivedBy,
-      getIo(req),
+      io,
       receivedQuantity
     );
+    await inventoryMonitorService.runSweep('event_sync', io).catch(() => undefined);
 
     res.status(200).json({
       success: true,
@@ -838,6 +844,8 @@ export async function cancelReplenishmentOrder(
       reason: `Replenishment ${shipmentId} cancelled`,
       source: 'inventory_sync',
     });
+
+    await inventoryMonitorService.runSweep('event_sync', io).catch(() => undefined);
 
     res.status(200).json({
       success: true,

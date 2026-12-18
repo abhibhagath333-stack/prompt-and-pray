@@ -12,6 +12,7 @@ import {
   PackageCheck,
   Radar,
   Radio,
+  Route,
   Search,
   Settings,
   Truck,
@@ -38,6 +39,7 @@ const NAV_ITEMS = [
   { label: 'Live Tracking', to: '/live-tracking', icon: Radar },
   { label: 'Inventory Predictor', to: '/inventory-predictor', icon: Boxes },
   { label: 'Supplier Scorecard', to: '/suppliers', icon: Award },
+  { label: 'Route Optimizer', to: '/optimizer', icon: Route },
   { label: 'Exceptions', to: '/exceptions', icon: AlertTriangle },
   { label: 'Settings', to: '/settings', icon: Settings },
 ];
@@ -63,6 +65,10 @@ const PAGE_TITLES: Record<string, { title: string; subtitle: string }> = {
     title: 'Supplier Scorecard',
     subtitle: 'INDIA LOGISTICS NETWORK — Supplier performance, reliability & procurement analytics',
   },
+  '/optimizer': {
+    title: 'Route Optimizer',
+    subtitle: 'INDIA LOGISTICS NETWORK — OpenStreetMap OSRM single-route comparison & cost estimation',
+  },
   '/exceptions': {
     title: 'Exception Alerts',
     subtitle: 'INDIA LOGISTICS NETWORK — Delayed, missing & high-risk shipments',
@@ -78,8 +84,15 @@ export function AppLayout() {
   const [assistantOpen, setAssistantOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
-  const { alerts, alertsMeta, health, socketConnected, globalSearch, setGlobalSearch } =
-    useAppState();
+  const {
+    alerts,
+    alertsMeta,
+    inventoryAlertsCount,
+    health,
+    socketConnected,
+    globalSearch,
+    setGlobalSearch,
+  } = useAppState();
 
   const isDetailPage = location.pathname.startsWith('/shipments/');
   const pageMeta = isDetailPage
@@ -236,9 +249,9 @@ export function AppLayout() {
                   aria-label="Notifications"
                 >
                   <Bell className="h-4 w-4 text-slate-700" />
-                  {alertsMeta.total > 0 && (
+                  {alertsMeta.total + inventoryAlertsCount > 0 && (
                     <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
-                      {alertsMeta.total}
+                      {alertsMeta.total + inventoryAlertsCount}
                     </span>
                   )}
                 </Button>
@@ -247,7 +260,7 @@ export function AppLayout() {
                 <DropdownMenuLabel className="flex items-center justify-between">
                   <span>Supply Chain Alerts</span>
                   <span className="text-[11px] font-normal text-muted-foreground">
-                    {alertsMeta.total} active
+                    {alertsMeta.total} shipment &bull; {inventoryAlertsCount} inventory
                   </span>
                 </DropdownMenuLabel>
                 <DropdownMenuSeparator />
@@ -280,6 +293,20 @@ export function AppLayout() {
                   ))
                 )}
                 <DropdownMenuSeparator />
+                {inventoryAlertsCount > 0 && (
+                  <>
+                    <DropdownMenuItem
+                      onClick={() => navigate('/inventory-predictor?tab=monitor')}
+                      className="justify-between text-xs font-semibold text-amber-800 bg-amber-50/70"
+                    >
+                      <span>Automated Inventory Monitor Alerts</span>
+                      <span className="rounded bg-amber-600 px-1.5 py-0.5 text-[10px] text-white">
+                        {inventoryAlertsCount} Active
+                      </span>
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                  </>
+                )}
                 <DropdownMenuItem
                   onClick={() => navigate('/exceptions')}
                   className="justify-center font-semibold text-primary"
