@@ -162,7 +162,8 @@ describe('CHAIN SIGHT India Localization Dataset & Migration Safety', () => {
     assert.equal(firstRun.removedLegacyUsRecords, 1);
     assert.equal(firstRun.insertedDemoRecords, 35);
     assert.equal(firstRun.insertedInventoryRecords, 12);
-    assert.equal(firstRun.insertedReplenishments, 5);
+    assert.equal(firstRun.insertedSuppliers, 6);
+    assert.equal(firstRun.insertedReplenishments, 19);
     assert.equal(firstRun.preservedUserRecords, 1);
 
     // Second run must be idempotent (0 duplicates, 0 extra inserts)
@@ -170,6 +171,8 @@ describe('CHAIN SIGHT India Localization Dataset & Migration Safety', () => {
     assert.equal(secondRun.insertedDemoRecords, 0);
     assert.equal(secondRun.existingDemoRecordsUntouched, 35);
     assert.equal(secondRun.insertedInventoryRecords, 0);
+    assert.equal(secondRun.insertedSuppliers, 0);
+    assert.equal(secondRun.insertedReplenishments, 0);
     assert.equal(secondRun.preservedUserRecords, 1);
 
     const overviewRes = await request(app).get('/api/analytics/overview');

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
+  Award,
   Bell,
   Bot,
   Boxes,
@@ -36,6 +37,7 @@ const NAV_ITEMS = [
   { label: 'Shipments', to: '/shipments', icon: Truck },
   { label: 'Live Tracking', to: '/live-tracking', icon: Radar },
   { label: 'Inventory Predictor', to: '/inventory-predictor', icon: Boxes },
+  { label: 'Supplier Scorecard', to: '/suppliers', icon: Award },
   { label: 'Exceptions', to: '/exceptions', icon: AlertTriangle },
   { label: 'Settings', to: '/settings', icon: Settings },
 ];
@@ -56,6 +58,10 @@ const PAGE_TITLES: Record<string, { title: string; subtitle: string }> = {
   '/inventory-predictor': {
     title: 'Inventory Predictor',
     subtitle: 'INDIA LOGISTICS NETWORK — Shortage forecasts, ROP & restock recommendations',
+  },
+  '/suppliers': {
+    title: 'Supplier Scorecard',
+    subtitle: 'INDIA LOGISTICS NETWORK — Supplier performance, reliability & procurement analytics',
   },
   '/exceptions': {
     title: 'Exception Alerts',

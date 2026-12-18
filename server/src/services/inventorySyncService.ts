@@ -6,7 +6,7 @@ import {
 } from '../models/ReplenishmentRecord.js';
 import { Shipment, type IShipment } from '../models/Shipment.js';
 import { AppError } from '../middleware/validate.js';
-import { emitInventoryEvent } from '../sockets/trackingSocket.js';
+import { emitInventoryEvent, emitSupplierEvent } from '../sockets/trackingSocket.js';
 import { evaluateInventoryItem, type EnrichedInventoryItem } from './inventoryEngine.js';
 
 function mapShipmentStatusToReplenishmentStatus(
@@ -90,6 +90,7 @@ export async function syncInventoryForShipment(
     | 'status'
     | 'quantity'
     | 'quantityUnit'
+    | 'supplierId'
     | 'supplierName'
     | 'estimatedValueInr'
     | 'estimatedDelivery'
@@ -123,6 +124,7 @@ export async function syncInventoryForShipment(
         inventoryProductId: item.productId,
         sku: item.sku,
         warehouse: shipment.targetWarehouse || item.warehouse,
+        supplierId: shipment.supplierId || item.supplierId || null,
         supplierName: shipment.supplierName,
         orderedQuantity: shipment.quantity,
         quantityUnit: shipment.quantityUnit || item.quantityUnit,
@@ -167,6 +169,13 @@ export async function syncInventoryForShipment(
       source,
     });
 
+    emitSupplierEvent(io, {
+      supplierId: shipment.supplierId || item.supplierId || null,
+      supplierName: shipment.supplierName,
+      reason: `Replenishment ${shipment.shipmentId} synced (${shipment.status})`,
+      source: source === 'simulator' ? 'simulator' : 'shipment_sync',
+    });
+
     if (
       shipment.status === 'Missing' ||
       shipment.status === 'Delayed' ||
@@ -195,7 +204,8 @@ export async function syncInventoryForShipment(
 export async function confirmReplenishmentReceipt(
   shipmentIdInput: string,
   receivedBy: string,
-  io?: SocketIOServer
+  io?: SocketIOServer,
+  receivedQuantityOverride?: number
 ): Promise<{
   shipment: IShipment;
   inventory: EnrichedInventoryItem;
@@ -223,6 +233,9 @@ export async function confirmReplenishmentReceipt(
     );
   }
 
+  const receivedQty =
+    receivedQuantityOverride !== undefined ? receivedQuantityOverride : existingShipment.quantity;
+
   // Atomic conditional guard prevents duplicate stock additions even under concurrent calls
   const claimedShipment = await Shipment.findOneAndUpdate(
     {
@@ -231,7 +244,10 @@ export async function confirmReplenishmentReceipt(
       inventoryReceived: { $ne: true },
     },
     {
-      $set: { inventoryReceived: true },
+      $set: {
+        inventoryReceived: true,
+        deliveredQuantity: receivedQty,
+      },
     },
     { new: true }
   );
@@ -247,7 +263,7 @@ export async function confirmReplenishmentReceipt(
   const updatedInventory = await InventoryItem.findOneAndUpdate(
     { productId: claimedShipment.targetInventoryProductId },
     {
-      $inc: { currentStock: claimedShipment.quantity },
+      $inc: { currentStock: receivedQty },
       $set: { lastRestockedDate: new Date() },
     },
     { new: true }
@@ -264,6 +280,7 @@ export async function confirmReplenishmentReceipt(
   }
 
   const now = new Date();
+  const isShortFulfilled = receivedQty < claimedShipment.quantity;
   await ReplenishmentRecord.findOneAndUpdate(
     { shipmentId },
     {
@@ -271,7 +288,13 @@ export async function confirmReplenishmentReceipt(
         status: 'Received',
         receivedAt: now,
         receivedBy: receivedBy.trim() || 'Warehouse Receiving Desk',
+        receivedQuantity: receivedQty,
         confirmedOnce: true,
+        supplierId: claimedShipment.supplierId || updatedInventory.supplierId || null,
+        deliveryIssueRecorded: isShortFulfilled,
+        issueNote: isShortFulfilled
+          ? `Short delivery received (${receivedQty}/${claimedShipment.quantity} ${updatedInventory.quantityUnit}).`
+          : null,
       },
     },
     { upsert: true }
@@ -299,7 +322,7 @@ export async function confirmReplenishmentReceipt(
     productId: enriched.productId,
     shipmentId,
     summary: {
-      addedQuantity: claimedShipment.quantity,
+      addedQuantity: receivedQty,
       newCurrentStock: enriched.currentStock,
       newAvailableStock: enriched.availableStock,
       riskStatus: enriched.prediction.riskStatus,
@@ -311,6 +334,13 @@ export async function confirmReplenishmentReceipt(
     productId: enriched.productId,
     shipmentId,
     source: 'api',
+  });
+
+  emitSupplierEvent(io, {
+    supplierId: claimedShipment.supplierId || updatedInventory.supplierId || null,
+    supplierName: claimedShipment.supplierName,
+    reason: `Delivery receipt confirmed for ${shipmentId} (${receivedQty}/${claimedShipment.quantity})`,
+    source: 'inventory_sync',
   });
 
   return {

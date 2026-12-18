@@ -85,12 +85,19 @@ export const createReplenishmentOrderSchema = z.object({
   productId: z.string().trim().toUpperCase().min(3),
   orderedQuantity: z.number().int().min(1).optional(),
   originCityKey: z.string().trim().optional(),
+  supplierId: z.string().trim().toUpperCase().optional(),
+  supplierName: z.string().trim().min(2).max(150).optional(),
   notes: z.string().trim().max(300).optional(),
 });
 
 export const confirmReceiptSchema = z.object({
   shipmentId: z.string().trim().toUpperCase().min(3),
   receivedBy: z.string().trim().min(2).max(120).default('Warehouse Receiving Desk'),
+  receivedQuantity: z.number().int().min(0).optional(),
+});
+
+export const cancelReplenishmentSchema = z.object({
+  reason: z.string().trim().max(300).optional(),
 });
 
 export type ListInventoryQuery = z.infer<typeof listInventoryQuerySchema>;
@@ -99,3 +106,4 @@ export type UpdateInventoryInput = z.infer<typeof updateInventorySchema>;
 export type AdjustStockInput = z.infer<typeof adjustStockSchema>;
 export type CreateReplenishmentOrderInput = z.infer<typeof createReplenishmentOrderSchema>;
 export type ConfirmReceiptInput = z.infer<typeof confirmReceiptSchema>;
+export type CancelReplenishmentInput = z.infer<typeof cancelReplenishmentSchema>;

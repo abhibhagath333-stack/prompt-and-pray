@@ -11,10 +11,13 @@ import {
 } from '../services/riskScoringService.js';
 import { syncInventoryForShipment } from '../services/inventorySyncService.js';
 import { InventoryItem } from '../models/InventoryItem.js';
-import { emitInventoryEvent } from '../sockets/trackingSocket.js';
+import { ReplenishmentRecord } from '../models/ReplenishmentRecord.js';
+import { Supplier, type ISupplier } from '../models/Supplier.js';
 import {
+  emitInventoryEvent,
   emitShipmentEvent,
   emitStatusLifecycleEvents,
+  emitSupplierEvent,
 } from '../sockets/trackingSocket.js';
 import type {
   CreateShipmentInput,
@@ -204,9 +207,16 @@ export async function createShipment(
       input.distanceKm ??
       calculateRoadDistanceKm(input.originCoordinates, input.destinationCoordinates);
 
+    const matchedSupplier = await Supplier.findOne({
+      normalizedName: input.supplierName.trim().toLowerCase().replace(/\s+/g, ' '),
+    })
+      .select('supplierId')
+      .lean<ISupplier>();
+
     const created: IShipment = await Shipment.create({
       ...input,
       shipmentId,
+      supplierId: matchedSupplier?.supplierId ?? null,
       distanceKm,
       currentCoordinates,
       isDemo: input.isDemo ?? false,
@@ -227,6 +237,13 @@ export async function createShipment(
 
     if (created.targetInventoryProductId) {
       await syncInventoryForShipment(created, io, 'shipment_sync');
+    } else {
+      emitSupplierEvent(io, {
+        supplierId: created.supplierId ?? null,
+        supplierName: created.supplierName,
+        reason: `Shipment ${created.shipmentId} registered`,
+        source: 'shipment_sync',
+      });
     }
 
     res.status(201).json({
@@ -272,6 +289,15 @@ export async function updateShipment(
 
     Object.assign(existing, updates);
 
+    if (updates.supplierName) {
+      const matched = await Supplier.findOne({
+        normalizedName: updates.supplierName.trim().toLowerCase().replace(/\s+/g, ' '),
+      })
+        .select('supplierId')
+        .lean<ISupplier>();
+      existing.supplierId = matched?.supplierId ?? null;
+    }
+
     if (statusChanged && updates.status) {
       if (updates.status === 'Delivered' && updates.actualDelivery === undefined) {
         existing.actualDelivery = new Date();
@@ -310,8 +336,27 @@ export async function updateShipment(
       emitShipmentEvent(io, 'shipment:updated', savedObj);
     }
 
+    if (updates.supplierName) {
+      await ReplenishmentRecord.updateMany(
+        { shipmentId: existing.shipmentId },
+        {
+          $set: {
+            supplierId: existing.supplierId ?? null,
+            supplierName: existing.supplierName,
+          },
+        }
+      );
+    }
+
     if (existing.targetInventoryProductId) {
       await syncInventoryForShipment(existing, io, 'shipment_sync');
+    } else {
+      emitSupplierEvent(io, {
+        supplierId: existing.supplierId ?? null,
+        supplierName: existing.supplierName,
+        reason: `Shipment ${existing.shipmentId} updated`,
+        source: 'shipment_sync',
+      });
     }
 
     res.status(200).json({
@@ -394,6 +439,13 @@ export async function updateShipmentStatus(
 
     if (existing.targetInventoryProductId) {
       await syncInventoryForShipment(existing, io, 'shipment_sync');
+    } else {
+      emitSupplierEvent(io, {
+        supplierId: existing.supplierId ?? null,
+        supplierName: existing.supplierName,
+        reason: `Shipment ${existing.shipmentId} transitioned to ${status}`,
+        source: 'shipment_sync',
+      });
     }
 
     res.status(200).json({
@@ -508,6 +560,19 @@ export async function deleteShipment(
         source: 'shipment_sync',
       });
     }
+
+    // Prevent orphaned unconfirmed ReplenishmentRecord from skewing supplier metrics
+    await ReplenishmentRecord.deleteOne({
+      shipmentId: deleted.shipmentId,
+      confirmedOnce: { $ne: true },
+    });
+
+    emitSupplierEvent(io, {
+      supplierId: deleted.supplierId ?? null,
+      supplierName: deleted.supplierName,
+      reason: `Shipment ${deleted.shipmentId} deleted`,
+      source: 'shipment_sync',
+    });
 
     res.status(200).json({
       success: true,

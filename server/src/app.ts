@@ -9,6 +9,7 @@ import alertRoutes from './routes/alertRoutes.js';
 import simulationRoutes from './routes/simulationRoutes.js';
 import assistantRoutes from './routes/assistantRoutes.js';
 import inventoryRoutes from './routes/inventoryRoutes.js';
+import supplierRoutes from './routes/supplierRoutes.js';
 import { notFoundHandler } from './middleware/notFound.js';
 import { errorHandler } from './middleware/errorHandler.js';
 
@@ -62,6 +63,7 @@ export function createApp() {
   app.use('/api/simulation', simulationRoutes);
   app.use('/api/assistant', assistantRoutes);
   app.use('/api/inventory', inventoryRoutes);
+  app.use('/api/suppliers', supplierRoutes);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

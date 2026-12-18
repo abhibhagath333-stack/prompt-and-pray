@@ -7,6 +7,7 @@ import { ShipmentsPage } from '@/pages/ShipmentsPage';
 import { ShipmentDetailPage } from '@/pages/ShipmentDetailPage';
 import { LiveTrackingPage } from '@/pages/LiveTrackingPage';
 import { InventoryPredictorPage } from '@/pages/InventoryPredictorPage';
+import { SupplierScorecardPage } from '@/pages/SupplierScorecardPage';
 import { ExceptionsPage } from '@/pages/ExceptionsPage';
 import { SettingsPage } from '@/pages/SettingsPage';
 
@@ -22,6 +23,7 @@ export function App() {
               <Route path="/shipments/:id" element={<ShipmentDetailPage />} />
               <Route path="/live-tracking" element={<LiveTrackingPage />} />
               <Route path="/inventory-predictor" element={<InventoryPredictorPage />} />
+              <Route path="/suppliers" element={<SupplierScorecardPage />} />
               <Route path="/exceptions" element={<ExceptionsPage />} />
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />

@@ -1,9 +1,10 @@
-# CHAIN SIGHT — Supply Chain Control Tower & Inventory Predictor
+# CHAIN SIGHT — Supply Chain Control Tower, Inventory Predictor & Supplier Scorecard
 
-**CHAIN SIGHT** is an India-localized real-time paper shipment tracking, exception intelligence, and inventory shortage prediction platform built for the **Dunder Mifflin Supply Chain Disaster** challenge:
+**CHAIN SIGHT** is an India-localized real-time paper shipment tracking, inventory shortage prediction, and supplier performance analytics platform built for the **Dunder Mifflin Supply Chain Disaster** challenge:
 
 - **Checkpoint 1 — Real-Time Shipment Tracking (`INDIA LOGISTICS NETWORK`):** Live telemetry across Indian corridors, Socket.IO synchronization, Leaflet + OpenStreetMap visualization, explainable delay risk scoring, automatic exception detection, and a rule-based operations assistant.
 - **Checkpoint 2 — Inventory Predictor & Restock Recommendations:** Warehouse stock visibility (`Available = Current - Reserved`), separate incoming replenishment pipeline, deterministic lead-time shortage prediction, INR restock recommendations, shipment-to-inventory integration, and idempotent warehouse receiving confirmation.
+- **Checkpoint 3 — Supplier Scorecard (`Analyse Supplier Performance & Reliability`):** Supplier master registry, evidence-based delivery KPIs (**On-Time Delivery**, **Order Fulfilment**, **Average Delay**, **Shipment Issue Rate**, **Lead-Time Consistency**), configurable-weight reliability scoring (`0–100` or `INSUFFICIENT DATA`), side-by-side comparison, real historical trends, and multi-supplier restock recommendations integrated with Checkpoint 2.
 
 ---
 
@@ -31,6 +32,14 @@ Indian regional paper distribution across Bengaluru, Chennai, Hyderabad, Mumbai,
   - **Shortage Prediction Panel:** Ranked at-risk SKUs with estimated shortage dates, lead-time demand, projected stock, and explainable risk classifications (`Healthy`, `Low Stock`, `At Risk`, `Critical`, `Stockout Predicted`).
   - **Restock Recommendations Panel:** Configurable review period (`7`, `14`, `21`, `30` days), pack-rounded reorder quantities, estimated reorder cost in INR, suggested order dates, and fictional demo supplier lead times.
   - **Shipment ↔ Inventory Integration:** Incoming replenishment shipments increase projected incoming inventory without prematurely adding physical stock; `Delayed` shipments shift ETA and risk; `Missing` shipments exclude unreliable quantities and raise exposure warnings; `Delivered` shipments add to `currentStock` **only** after explicit **Confirm Receipt** (idempotent, atomic, protected against duplicate confirmations with `409 DUPLICATE_RECEIPT`).
+
+### Checkpoint 3: Supplier Scorecard & Reliability Analytics
+- **Supplier Scorecard Dashboard (`/suppliers`):**
+  - **Top KPI Cards:** `Total Suppliers`, `Active Suppliers`, `Avg On-Time Delivery Rate`, `Avg Reliability Score`, and `Suppliers Requiring Attention`.
+  - **Configurable Weighted Reliability Score (`0–100` or `INSUFFICIENT DATA`):** Default weights (`40% On-Time`, `25% Fulfilment`, `20% Lead-Time Consistency`, `15% Shipment Issue Performance`) with live UI normalization; suppliers with `< 2` completed deliveries surface `INSUFFICIENT DATA` rather than artificial scores.
+  - **Reliability Analysis & Historical Trends:** Categorized lists (*Consistent On-Time*, *Frequent Delays*, *Low Fulfilment*, *Recurring Issues*, *Insufficient History*) and real completed-delivery trend charts (never fabricated).
+  - **Multi-Supplier Comparison:** Side-by-side matrix & Recharts comparison across reliability, on-time rate, fulfilment, delay, lead-time consistency, issue rate, product availability, and Indian hub location.
+  - **Checkpoint 2 Restock Integration:** Evaluates competing suppliers carrying a needed SKU across reliability, lead time, availability, and INR unit cost with explicit selection explanations.
 
 ---
 
@@ -235,7 +244,19 @@ npm run build
 | `POST` | `/api/inventory/:id/adjust` | Stock adjustment (`consume`, `restock`, `reserve`, `release`) preventing negative/over-reserved stock |
 | `GET` | `/api/inventory/replenishments` | List shipment-linked replenishment records |
 | `POST` | `/api/inventory/replenishments` | Place restock order: creates linked `ReplenishmentRecord` + in-transit `Shipment` |
-| `POST` | `/api/inventory/replenishments/confirm-receipt` | Idempotent warehouse receipt confirmation (`shipmentId`, `receivedBy`) increasing `currentStock` once (`409 DUPLICATE_RECEIPT` on repeat) |
+| `POST` | `/api/inventory/replenishments/confirm-receipt` | Idempotent warehouse receipt confirmation (`shipmentId`, `receivedBy`, optional `receivedQuantity`) increasing `currentStock` once (`409 DUPLICATE_RECEIPT` on repeat) |
+
+### Supplier Scorecard & Recommendations (Checkpoint 3)
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `GET` | `/api/suppliers/overview` | Supplier KPIs, performance breakdown, analysis categories, and scorecards (`?wOnTime=&wFulfilment=&wConsistency=&wIssues=`) |
+| `GET` | `/api/suppliers` | Filterable/sortable supplier scorecards (`?search=`, `?status=`, `?performanceStatus=`, `?sortBy=`, `?sortOrder=`) |
+| `GET` | `/api/suppliers/compare` | Side-by-side comparison metrics for selected suppliers (`?ids=SUP-IN-01,SUP-IN-02,...`) |
+| `GET` | `/api/suppliers/:id` | Full supplier profile, formula breakdown, order history (`completed`/`pending`/`delayed`/`missing`/`cancelled`), and real trends |
+| `POST` | `/api/suppliers` | Register supplier (`409 DUPLICATE_SUPPLIER` on normalized duplicate name/ID) |
+| `PATCH` | `/api/suppliers/:id` | Update supplier status, lead time, contacts, or catalog |
+| `GET` | `/api/suppliers/recommendations/:productId` | Ranked supplier candidates for Checkpoint 2 replenishment by score, lead time, availability & INR cost |
 
 ---
 
@@ -245,14 +266,15 @@ Every database mutation persists to MongoDB **before** emitting deduplicated eve
 
 - **Shipments:** `shipment:created`, `shipment:updated`, `shipment:statusChanged`, `shipment:locationUpdated`, `shipment:delayed`, `shipment:missing`, `shipment:deleted`, `simulation:state`
 - **Inventory:** `inventory:updated`, `inventory:alert`, `inventory:received`
+- **Suppliers:** `supplier:updated`
 
 ---
 
 ## Final Release Checklist
 
 - [x] Frontend & backend cleanly separated (`chainsight/client` and `chainsight/server`)
-- [x] Checkpoint 1 India-localized tracking + Checkpoint 2 Inventory Predictor integrated in one application
+- [x] Checkpoint 1 India tracking + Checkpoint 2 Inventory Predictor + Checkpoint 3 Supplier Scorecard unified in one application
 - [x] Zero hardcoded credentials; `.env.example` provided and `.gitignore` excludes `.env*`, `node_modules/`, and build artifacts
 - [x] Idempotent India seeding verified against MongoDB Atlas (`--refresh-demo` preserves user records)
-- [x] Backend TypeScript build (`npm run build`) and automated suite (`npm test` — 30/30 tests across 6 suites) pass
+- [x] Backend TypeScript build (`npm run build`) and automated suite (`npm test` — 36/36 tests across 7 suites) pass
 - [x] Frontend TypeScript + Vite production build (`npm run build`) passes

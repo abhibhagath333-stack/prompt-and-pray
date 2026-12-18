@@ -19,6 +19,16 @@ import type {
   InventoryOverviewData,
   InventoryRiskCategory,
 } from '@/types/inventory';
+import type {
+  CreateSupplierPayload,
+  ReliabilityWeights,
+  SupplierCandidateRecommendation,
+  SupplierComparisonRow,
+  SupplierPerformanceStatus,
+  SupplierScorecardRecord,
+  SuppliersOverviewData,
+  SupplierStatus,
+} from '@/types/supplier';
 
 export const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 
@@ -377,6 +387,8 @@ export async function createReplenishmentOrder(payload: {
   productId: string;
   orderedQuantity?: number;
   originCityKey?: string;
+  supplierId?: string;
+  supplierName?: string;
   notes?: string;
 }): Promise<{ shipment: Shipment; inventory: InventoryItemRecord }> {
   const res = await requestJson<{
@@ -391,14 +403,168 @@ export async function createReplenishmentOrder(payload: {
 
 export async function confirmReplenishmentReceipt(
   shipmentId: string,
-  receivedBy = 'Warehouse Receiving Desk'
+  receivedBy = 'Warehouse Receiving Desk',
+  receivedQuantity?: number
 ): Promise<{ shipment: Shipment; inventory: InventoryItemRecord }> {
   const res = await requestJson<{
     success: boolean;
     data: { shipment: Shipment; inventory: InventoryItemRecord };
   }>('/api/inventory/replenishments/confirm-receipt', {
     method: 'POST',
-    body: JSON.stringify({ shipmentId, receivedBy }),
+    body: JSON.stringify({
+      shipmentId,
+      receivedBy,
+      ...(receivedQuantity !== undefined ? { receivedQuantity } : {}),
+    }),
   });
+  return res.data;
+}
+
+export async function cancelReplenishmentOrder(
+  shipmentId: string,
+  reason?: string
+): Promise<void> {
+  await requestJson<{ success: boolean }>(
+    `/api/inventory/replenishments/${encodeURIComponent(shipmentId)}/cancel`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ ...(reason ? { reason } : {}) }),
+    }
+  );
+}
+
+// ==========================================
+// Checkpoint 3: Supplier Scorecard APIs
+// ==========================================
+
+function appendWeightParams(qs: URLSearchParams, weights?: Partial<ReliabilityWeights>) {
+  if (!weights) return;
+  if (weights.onTimeDelivery !== undefined) qs.set('wOnTime', String(weights.onTimeDelivery));
+  if (weights.orderFulfilment !== undefined) qs.set('wFulfilment', String(weights.orderFulfilment));
+  if (weights.leadTimeConsistency !== undefined)
+    qs.set('wConsistency', String(weights.leadTimeConsistency));
+  if (weights.shipmentIssuePerformance !== undefined)
+    qs.set('wIssues', String(weights.shipmentIssuePerformance));
+}
+
+export async function fetchSuppliersOverview(
+  weights?: Partial<ReliabilityWeights>
+): Promise<SuppliersOverviewData> {
+  const qs = new URLSearchParams();
+  appendWeightParams(qs, weights);
+  const query = qs.toString();
+  const res = await requestJson<{ success: boolean; data: SuppliersOverviewData }>(
+    `/api/suppliers/overview${query ? `?${query}` : ''}`
+  );
+  return res.data;
+}
+
+export interface ListSuppliersParams {
+  search?: string;
+  status?: 'All' | SupplierStatus;
+  performanceStatus?: 'All' | SupplierPerformanceStatus;
+  category?: string;
+  sortBy?:
+    | 'reliabilityScore'
+    | 'supplierName'
+    | 'onTimeDeliveryRate'
+    | 'orderFulfilmentRate'
+    | 'averageDelayDays'
+    | 'totalOrders'
+    | 'completedDeliveries';
+  sortOrder?: 'asc' | 'desc';
+  weights?: Partial<ReliabilityWeights>;
+}
+
+export async function fetchSuppliers(params: ListSuppliersParams = {}): Promise<{
+  suppliers: SupplierScorecardRecord[];
+  weightsApplied: ReliabilityWeights;
+}> {
+  const qs = new URLSearchParams();
+  if (params.search?.trim()) qs.set('search', params.search.trim());
+  if (params.status && params.status !== 'All') qs.set('status', params.status);
+  if (params.performanceStatus && params.performanceStatus !== 'All')
+    qs.set('performanceStatus', params.performanceStatus);
+  if (params.category && params.category !== 'All') qs.set('category', params.category);
+  if (params.sortBy) qs.set('sortBy', params.sortBy);
+  if (params.sortOrder) qs.set('sortOrder', params.sortOrder);
+  appendWeightParams(qs, params.weights);
+
+  const query = qs.toString();
+  const res = await requestJson<{
+    success: boolean;
+    data: SupplierScorecardRecord[];
+    meta: { total: number; weightsApplied: ReliabilityWeights };
+  }>(`/api/suppliers${query ? `?${query}` : ''}`);
+  return { suppliers: res.data, weightsApplied: res.meta.weightsApplied };
+}
+
+export async function fetchSupplierById(
+  id: string,
+  weights?: Partial<ReliabilityWeights>
+): Promise<SupplierScorecardRecord> {
+  const qs = new URLSearchParams();
+  appendWeightParams(qs, weights);
+  const query = qs.toString();
+  const res = await requestJson<{ success: boolean; data: SupplierScorecardRecord }>(
+    `/api/suppliers/${encodeURIComponent(id)}${query ? `?${query}` : ''}`
+  );
+  return res.data;
+}
+
+export async function compareSuppliersApi(
+  ids: string[],
+  weights?: Partial<ReliabilityWeights>
+): Promise<{ weightsApplied: ReliabilityWeights; suppliers: SupplierComparisonRow[] }> {
+  const qs = new URLSearchParams();
+  if (ids.length > 0) qs.set('ids', ids.join(','));
+  appendWeightParams(qs, weights);
+  const res = await requestJson<{
+    success: boolean;
+    data: { weightsApplied: ReliabilityWeights; suppliers: SupplierComparisonRow[] };
+  }>(`/api/suppliers/compare?${qs.toString()}`);
+  return res.data;
+}
+
+export async function createSupplier(
+  payload: CreateSupplierPayload
+): Promise<SupplierScorecardRecord> {
+  const res = await requestJson<{ success: boolean; data: SupplierScorecardRecord }>(
+    '/api/suppliers',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.data;
+}
+
+export async function updateSupplier(
+  id: string,
+  payload: Partial<CreateSupplierPayload>
+): Promise<SupplierScorecardRecord> {
+  const res = await requestJson<{ success: boolean; data: SupplierScorecardRecord }>(
+    `/api/suppliers/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.data;
+}
+
+export async function deleteSupplier(id: string): Promise<void> {
+  await requestJson<{ success: boolean }>(`/api/suppliers/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function fetchSupplierRecommendations(
+  productId: string
+): Promise<{ recommendations: SupplierCandidateRecommendation[] }> {
+  const res = await requestJson<{
+    success: boolean;
+    data: { recommendations: SupplierCandidateRecommendation[] };
+  }>(`/api/suppliers/recommendations/${encodeURIComponent(productId)}`);
   return res.data;
 }

@@ -68,7 +68,11 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { EmptyState, ErrorBanner } from '@/components/shared/StatePanels';
-import { InventoryRiskBadge, ShipmentStatusBadge } from '@/components/shared/StatusBadge';
+import {
+  InventoryRiskBadge,
+  ShipmentStatusBadge,
+  SupplierPerformanceBadge,
+} from '@/components/shared/StatusBadge';
 
 type SortField =
   | 'daysRemaining'
@@ -97,6 +101,7 @@ export function InventoryPredictorPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ message: string; code?: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [receiptQuantities, setReceiptQuantities] = useState<Record<string, string>>({});
 
   // Inspect / Adjust Stock modals
   const [selectedItem, setSelectedItem] = useState<InventoryItemRecord | null>(null);
@@ -161,14 +166,23 @@ export function InventoryPredictorPage() {
     );
   };
 
-  const handleConfirmReceipt = async (shipmentId: string) => {
+  const handleConfirmReceipt = async (shipmentId: string, orderedQuantity: number) => {
     setBusyId(shipmentId);
+    const rawQty = receiptQuantities[shipmentId];
+    const parsedQty =
+      rawQty !== undefined && rawQty.trim() !== '' ? Number(rawQty) : orderedQuantity;
+    const finalQty = Number.isNaN(parsedQty) || parsedQty < 0 ? orderedQuantity : Math.floor(parsedQty);
+
     try {
-      const res = await confirmReplenishmentReceipt(shipmentId, 'Warehouse Receiving Lead');
+      const res = await confirmReplenishmentReceipt(
+        shipmentId,
+        'Warehouse Receiving Lead',
+        finalQty
+      );
       toast({
         variant: 'success',
         title: `Receipt confirmed (${shipmentId})`,
-        description: `Added +${formatNumber(res.shipment.quantity)} ${res.inventory.quantityUnit} to ${res.inventory.warehouse}.`,
+        description: `Added +${formatNumber(finalQty)} ${res.inventory.quantityUnit} to ${res.inventory.warehouse}.`,
       });
       notifyDataChanged();
     } catch (err) {
@@ -182,17 +196,26 @@ export function InventoryPredictorPage() {
     }
   };
 
-  const handleOrderRestock = async (item: InventoryItemRecord) => {
+  const handleOrderRestock = async (
+    item: InventoryItemRecord,
+    selectedSupplier?: { supplierId: string; supplierName: string }
+  ) => {
     setBusyId(item.productId);
     try {
       const res = await createReplenishmentOrder({
         productId: item.productId,
         orderedQuantity: item.recommendation.recommendedReorderQty || item.packSize * 4,
+        ...(selectedSupplier
+          ? {
+              supplierId: selectedSupplier.supplierId,
+              supplierName: selectedSupplier.supplierName,
+            }
+          : {}),
       });
       toast({
         variant: 'success',
         title: `Replenishment ${res.shipment.shipmentId} dispatched`,
-        description: `Ordered ${formatNumber(res.shipment.quantity)} ${item.quantityUnit} for ${item.warehouse}.`,
+        description: `Ordered ${formatNumber(res.shipment.quantity)} ${item.quantityUnit} via ${res.shipment.supplierName} for ${item.warehouse}.`,
       });
       notifyDataChanged();
     } catch (err) {
@@ -397,13 +420,29 @@ export function InventoryPredictorPage() {
                     </p>
                     <p className="text-[11px] text-muted-foreground">{rec.warehouse}</p>
                   </div>
-                  <Button
-                    size="sm"
-                    disabled={busyId === rec.shipmentId}
-                    onClick={() => void handleConfirmReceipt(rec.shipmentId)}
-                  >
-                    {busyId === rec.shipmentId ? 'Confirming...' : 'Confirm Receipt'}
-                  </Button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Input
+                      type="number"
+                      min={0}
+                      max={rec.quantity}
+                      value={receiptQuantities[rec.shipmentId] ?? String(rec.quantity)}
+                      onChange={(e) =>
+                        setReceiptQuantities((prev) => ({
+                          ...prev,
+                          [rec.shipmentId]: e.target.value,
+                        }))
+                      }
+                      aria-label={`Received quantity for ${rec.shipmentId}`}
+                      className="h-8 w-24 font-mono text-xs"
+                    />
+                    <Button
+                      size="sm"
+                      disabled={busyId === rec.shipmentId}
+                      onClick={() => void handleConfirmReceipt(rec.shipmentId, rec.quantity)}
+                    >
+                      {busyId === rec.shipmentId ? 'Confirming...' : 'Confirm Receipt'}
+                    </Button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -915,6 +954,74 @@ export function InventoryPredictorPage() {
                           <strong className="text-blue-900">Calculation: </strong>
                           {item.recommendation.explanation}
                         </div>
+
+                        {item.supplierRecommendations && item.supplierRecommendations.length > 0 && (
+                          <div className="rounded-lg border border-border bg-slate-50/80 p-3 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-700">
+                                Checkpoint 3 — Supplier Recommendations (Score, Lead Time, Availability &amp; INR Cost)
+                              </span>
+                              <Link
+                                to="/suppliers"
+                                className="text-[11px] font-semibold text-primary hover:underline"
+                              >
+                                Compare in Scorecard &rarr;
+                              </Link>
+                            </div>
+                            <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                              {item.supplierRecommendations.slice(0, 4).map((cand) => (
+                                <div
+                                  key={cand.supplierId}
+                                  className={`rounded-md border p-2.5 text-xs ${
+                                    cand.recommended
+                                      ? 'border-emerald-300 bg-emerald-50/50'
+                                      : 'border-border bg-white'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div>
+                                      <span className="font-semibold text-slate-900">
+                                        {cand.supplierName}
+                                      </span>
+                                      {cand.recommended && (
+                                        <span className="ml-1.5 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                                          Recommended
+                                        </span>
+                                      )}
+                                      <div className="text-[10px] text-muted-foreground">
+                                        {cand.city}, {cand.state} &bull; {cand.promisedLeadTimeDays}d lead &bull;{' '}
+                                        {formatInr(cand.estimatedOrderCostInr)}
+                                      </div>
+                                    </div>
+                                    <SupplierPerformanceBadge status={cand.performanceStatus} />
+                                  </div>
+                                  <p className="mt-1 text-[11px] text-slate-600">
+                                    {cand.selectionReasons[0]} {cand.tradeoffNote}
+                                  </p>
+                                  {cand.supplierStatus === 'Active' && cand.productAvailable && (
+                                    <div className="mt-2 flex justify-end">
+                                      <Button
+                                        size="sm"
+                                        variant={cand.recommended ? 'default' : 'outline'}
+                                        className="h-7 px-2 text-[11px]"
+                                        disabled={busyId === item.productId}
+                                        onClick={() =>
+                                          void handleOrderRestock(item, {
+                                            supplierId: cand.supplierId,
+                                            supplierName: cand.supplierName,
+                                          })
+                                        }
+                                      >
+                                        <Truck className="h-3 w-3" />
+                                        Order via {cand.supplierName.split(' ')[0]}
+                                      </Button>
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap gap-2 shrink-0">
@@ -1095,7 +1202,7 @@ export function InventoryPredictorPage() {
                           <Button
                             size="sm"
                             disabled={busyId === s.shipmentId}
-                            onClick={() => void handleConfirmReceipt(s.shipmentId)}
+                            onClick={() => void handleConfirmReceipt(s.shipmentId, s.quantity)}
                           >
                             Confirm Receipt
                           </Button>

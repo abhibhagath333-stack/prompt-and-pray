@@ -5,6 +5,7 @@ import {
   emitShipmentEvent,
   emitSimulationState,
   emitStatusLifecycleEvents,
+  emitSupplierEvent,
   setSimulationStateProvider,
   type SimulationStateSnapshot,
 } from '../sockets/trackingSocket.js';
@@ -294,6 +295,13 @@ class SimulationService {
 
       if (shipment.targetInventoryProductId) {
         await syncInventoryForShipment(shipment, io, 'simulator');
+      } else if (step.kind !== 'location') {
+        emitSupplierEvent(io, {
+          supplierId: shipment.supplierId ?? null,
+          supplierName: shipment.supplierName,
+          reason: `Simulated ${shipment.shipmentId} -> ${shipment.status}`,
+          source: 'simulator',
+        });
       }
 
       this.stepIndex += 1;

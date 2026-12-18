@@ -264,6 +264,17 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       });
     });
 
+    const recordAndDeduplicateById = (eventId?: string): boolean => {
+      if (!eventId) return true;
+      if (seenEventIdsRef.current.has(eventId)) return false;
+      seenEventIdsRef.current.add(eventId);
+      if (seenEventIdsRef.current.size > 250) {
+        const first = seenEventIdsRef.current.values().next().value;
+        if (first) seenEventIdsRef.current.delete(first);
+      }
+      return true;
+    };
+
     const handleInventorySocket = (payload: {
       eventId?: string;
       eventType?: string;
@@ -271,10 +282,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       shipmentId?: string;
       summary?: { riskStatus?: string; reason?: string; addedQuantity?: number };
     }) => {
-      if (payload?.eventId) {
-        if (seenEventIdsRef.current.has(payload.eventId)) return;
-        seenEventIdsRef.current.add(payload.eventId);
-      }
+      if (!recordAndDeduplicateById(payload?.eventId)) return;
       setLastMutationVersion((v) => v + 1);
       if (payload.eventType === 'inventory:received') {
         toast({
@@ -294,6 +302,12 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     socket.on('inventory:updated', handleInventorySocket);
     socket.on('inventory:alert', handleInventorySocket);
     socket.on('inventory:received', handleInventorySocket);
+
+    const handleSupplierSocket = (payload: { eventId?: string }) => {
+      if (!recordAndDeduplicateById(payload?.eventId)) return;
+      setLastMutationVersion((v) => v + 1);
+    };
+    socket.on('supplier:updated', handleSupplierSocket);
 
     return () => {
       socket.disconnect();

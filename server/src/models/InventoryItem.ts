@@ -39,6 +39,7 @@ export interface IInventoryItem extends Document {
   averageDailyDemand: number;
   demandSource: DemandSource;
   supplierName: string;
+  supplierId?: string | null;
   isDemoSupplier: boolean;
   supplierLeadTimeDays: number;
   reviewPeriodDays: number;
@@ -164,6 +165,13 @@ const inventoryItemSchema = new Schema<IInventoryItem>(
       type: String,
       required: true,
       trim: true,
+    },
+    supplierId: {
+      type: String,
+      default: null,
+      trim: true,
+      uppercase: true,
+      index: true,
     },
     isDemoSupplier: {
       type: Boolean,

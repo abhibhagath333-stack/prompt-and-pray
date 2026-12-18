@@ -1,4 +1,5 @@
 import type { DelayRiskLevel, QuantityUnit, ShipmentStatus } from '@/types/shipment';
+import type { SupplierCandidateRecommendation } from '@/types/supplier';
 
 export const INVENTORY_RISK_CATEGORIES = [
   'Healthy',
@@ -103,6 +104,7 @@ export interface InventoryItemRecord {
   linkedShipments: LinkedShipmentSummary[];
   prediction: InventoryPredictionResult;
   recommendation: RestockRecommendationResult;
+  supplierRecommendations?: SupplierCandidateRecommendation[];
   updatedAt?: string;
 }
 

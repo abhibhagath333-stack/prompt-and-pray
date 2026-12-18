@@ -8,6 +8,7 @@ export const REPLENISHMENT_STATUSES = [
   'Missing',
   'Delivered Pending Confirmation',
   'Received',
+  'Cancelled',
 ] as const;
 
 export type ReplenishmentStatus = (typeof REPLENISHMENT_STATUSES)[number];
@@ -18,15 +19,20 @@ export interface IReplenishmentRecord extends Document {
   sku: string;
   warehouse: string;
   shipmentId: string;
+  supplierId?: string | null;
   supplierName: string;
   orderedQuantity: number;
+  receivedQuantity?: number | null;
   quantityUnit: QuantityUnit;
   estimatedCostInr: number;
   status: ReplenishmentStatus;
+  dispatchDate?: Date | null;
   expectedArrivalDate: Date;
   receivedAt: Date | null;
   receivedBy: string | null;
   confirmedOnce: boolean;
+  deliveryIssueRecorded?: boolean;
+  issueNote?: string | null;
   notes?: string;
   isDemo: boolean;
   datasetNamespace: string;
@@ -70,6 +76,13 @@ const replenishmentRecordSchema = new Schema<IReplenishmentRecord>(
       uppercase: true,
       index: true,
     },
+    supplierId: {
+      type: String,
+      default: null,
+      trim: true,
+      uppercase: true,
+      index: true,
+    },
     supplierName: {
       type: String,
       required: true,
@@ -79,6 +92,11 @@ const replenishmentRecordSchema = new Schema<IReplenishmentRecord>(
       type: Number,
       required: true,
       min: [1, 'Ordered quantity must be >= 1'],
+    },
+    receivedQuantity: {
+      type: Number,
+      default: null,
+      min: [0, 'Received quantity must be >= 0'],
     },
     quantityUnit: {
       type: String,
@@ -96,6 +114,10 @@ const replenishmentRecordSchema = new Schema<IReplenishmentRecord>(
       default: 'Requested',
       index: true,
     },
+    dispatchDate: {
+      type: Date,
+      default: null,
+    },
     expectedArrivalDate: {
       type: Date,
       required: true,
@@ -111,6 +133,15 @@ const replenishmentRecordSchema = new Schema<IReplenishmentRecord>(
     confirmedOnce: {
       type: Boolean,
       default: false,
+    },
+    deliveryIssueRecorded: {
+      type: Boolean,
+      default: false,
+    },
+    issueNote: {
+      type: String,
+      default: null,
+      trim: true,
     },
     notes: {
       type: String,

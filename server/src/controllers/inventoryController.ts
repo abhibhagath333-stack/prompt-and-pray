@@ -3,8 +3,17 @@ import type { Server as SocketIOServer } from 'socket.io';
 import { InventoryItem } from '../models/InventoryItem.js';
 import { ReplenishmentRecord, type IReplenishmentRecord } from '../models/ReplenishmentRecord.js';
 import { Shipment, type IShipment } from '../models/Shipment.js';
+import { Supplier, type ISupplier } from '../models/Supplier.js';
 import { AppError } from '../middleware/validate.js';
-import { emitInventoryEvent, emitShipmentEvent } from '../sockets/trackingSocket.js';
+import {
+  emitInventoryEvent,
+  emitShipmentEvent,
+  emitSupplierEvent,
+} from '../sockets/trackingSocket.js';
+import {
+  buildSupplierRecommendationsForItem,
+  getAllEnrichedSuppliers,
+} from '../services/supplierScorecardService.js';
 import {
   confirmReplenishmentReceipt,
   getEnrichedInventoryByProductId,
@@ -18,6 +27,7 @@ import {
 } from '../seed/indiaCities.js';
 import type {
   AdjustStockInput,
+  CancelReplenishmentInput,
   ConfirmReceiptInput,
   CreateInventoryInput,
   CreateReplenishmentOrderInput,
@@ -135,7 +145,7 @@ export async function getInventoryOverview(
         ? Math.max(1, Math.min(90, Number(rawReview)))
         : undefined;
 
-    const [items, pendingShipments] = await Promise.all([
+    const [items, pendingShipments, supplierScorecards] = await Promise.all([
       getEnrichedInventoryList({ reviewPeriodDaysOverride }),
       Shipment.find({
         targetInventoryProductId: { $nin: [null, ''] },
@@ -143,6 +153,7 @@ export async function getInventoryOverview(
       })
         .select('shipmentId quantity estimatedValueInr status targetInventoryProductId')
         .lean<IShipment[]>(),
+      getAllEnrichedSuppliers(),
     ]);
 
     const totalProducts = items.length;
@@ -212,7 +223,48 @@ export async function getInventoryOverview(
 
     const restockRecommendations = items
       .filter((i) => i.recommendation.needsReorder)
-      .sort((a, b) => b.recommendation.estimatedReorderCostInr - a.recommendation.estimatedReorderCostInr);
+      .sort((a, b) => b.recommendation.estimatedReorderCostInr - a.recommendation.estimatedReorderCostInr)
+      .map((i) => {
+        const supplierRecommendations = buildSupplierRecommendationsForItem(
+          {
+            productId: i.productId,
+            productCategory: i.productCategory,
+            unitCostInr: i.unitCostInr,
+            supplierName: i.supplierName,
+            averageDailyDemand: i.averageDailyDemand,
+            supplierLeadTimeDays: i.supplierLeadTimeDays,
+            availableStock: i.availableStock,
+            daysRemaining: i.prediction.daysRemaining,
+            recommendedReorderQty: i.recommendation.recommendedReorderQty,
+          },
+          supplierScorecards
+        );
+        const topRecommended = supplierRecommendations.find((c) => c.recommended);
+        const defaultSupplierRec = supplierRecommendations.find(
+          (c) => c.supplierName.toLowerCase() === i.supplierName.toLowerCase()
+        );
+        const shouldSwitchFromBlockedDefault =
+          Boolean(topRecommended) &&
+          Boolean(
+            defaultSupplierRec &&
+              (defaultSupplierRec.supplierStatus !== 'Active' ||
+                !defaultSupplierRec.productAvailable)
+          );
+
+        return {
+          ...i,
+          recommendation:
+            shouldSwitchFromBlockedDefault && topRecommended
+              ? {
+                  ...i.recommendation,
+                  preferredSupplier: topRecommended.supplierName,
+                  supplierLeadTimeDays: topRecommended.promisedLeadTimeDays,
+                  explanation: `${i.recommendation.explanation} Default supplier (${i.supplierName}) is ${defaultSupplierRec?.supplierStatus}; switched recommendation to ${topRecommended.supplierName}.`,
+                }
+              : i.recommendation,
+          supplierRecommendations,
+        };
+      });
 
     const pendingReceipts = items.flatMap((i) =>
       i.linkedShipments
@@ -295,9 +347,16 @@ export async function createInventory(
       input.productId ||
       `INV-${input.city.slice(0, 3).toUpperCase()}-${Math.floor(100 + Math.random() * 899)}`;
 
+    const matchedSupplier = await Supplier.findOne({
+      normalizedName: input.supplierName.trim().toLowerCase().replace(/\s+/g, ' '),
+    })
+      .select('supplierId')
+      .lean<ISupplier>();
+
     const created = await InventoryItem.create({
       ...input,
       productId,
+      supplierId: matchedSupplier?.supplierId ?? null,
       isDemo: false,
       datasetNamespace: 'user',
       lastRestockedDate: new Date(),
@@ -358,6 +417,14 @@ export async function updateInventory(
     }
 
     Object.assign(existing, updates);
+    if (updates.supplierName) {
+      const matched = await Supplier.findOne({
+        normalizedName: updates.supplierName.trim().toLowerCase().replace(/\s+/g, ' '),
+      })
+        .select('supplierId')
+        .lean<ISupplier>();
+      existing.supplierId = matched?.supplierId ?? null;
+    }
     await existing.save();
 
     const enriched = await getEnrichedInventoryByProductId(existing.productId);
@@ -495,13 +562,52 @@ export async function createReplenishmentOrder(
   next: NextFunction
 ): Promise<void> {
   try {
-    const { productId, orderedQuantity, originCityKey, notes } =
+    const { productId, orderedQuantity, originCityKey, supplierId, supplierName, notes } =
       req.body as CreateReplenishmentOrderInput;
 
     const enriched = await getEnrichedInventoryByProductId(productId);
     if (!enriched) {
       throw new AppError(404, 'INVENTORY_NOT_FOUND', `Inventory product "${productId}" not found.`);
     }
+
+    // Resolve chosen or preferred supplier profile for lead time & INR unit cost
+    let chosenSupplier: ISupplier | null = null;
+    if (supplierId || supplierName) {
+      const ors: Array<Record<string, unknown>> = [];
+      if (supplierId) ors.push({ supplierId: supplierId.trim().toUpperCase() });
+      if (supplierName) {
+        ors.push({ normalizedName: supplierName.trim().toLowerCase().replace(/\s+/g, ' ') });
+      }
+      chosenSupplier = await Supplier.findOne({ $or: ors }).lean<ISupplier>();
+    } else {
+      chosenSupplier = await Supplier.findOne({
+        normalizedName: enriched.supplierName.trim().toLowerCase().replace(/\s+/g, ' '),
+      }).lean<ISupplier>();
+    }
+
+    const effectiveSupplierName = chosenSupplier?.supplierName ?? supplierName ?? enriched.supplierName;
+    const effectiveSupplierId = chosenSupplier?.supplierId ?? supplierId ?? null;
+    const offering = chosenSupplier?.productsSupplied?.find(
+      (p) => p.productCategory.toLowerCase() === enriched.productCategory.toLowerCase()
+    );
+
+    if (chosenSupplier && chosenSupplier.status !== 'Active') {
+      throw new AppError(
+        400,
+        'SUPPLIER_NOT_ACTIVE',
+        `Cannot dispatch replenishment: supplier "${chosenSupplier.supplierName}" status is "${chosenSupplier.status}".`
+      );
+    }
+    if (offering && !offering.available) {
+      throw new AppError(
+        400,
+        'PRODUCT_UNAVAILABLE_FROM_SUPPLIER',
+        `Product "${enriched.productCategory}" is currently marked unavailable by ${chosenSupplier?.supplierName}.`
+      );
+    }
+
+    const effectiveLeadTimeDays = offering?.leadTimeDays ?? chosenSupplier?.averagePromisedLeadTimeDays ?? enriched.supplierLeadTimeDays;
+    const effectiveUnitCostInr = offering?.unitCostInr ?? enriched.unitCostInr;
 
     const qty = orderedQuantity ?? (enriched.recommendation.recommendedReorderQty || enriched.packSize * 4);
     const destHub =
@@ -511,14 +617,21 @@ export async function createReplenishmentOrder(
 
     const originHub =
       (originCityKey && INDIAN_CITY_HUBS[originCityKey.toLowerCase()]) ||
+      (chosenSupplier &&
+        Object.values(INDIAN_CITY_HUBS).find(
+          (h) => h.city.toLowerCase() === chosenSupplier!.city.toLowerCase() && h.key !== destHub.key
+        )) ||
       Object.values(INDIAN_CITY_HUBS).find((h) => h.key !== destHub.key) ||
       INDIAN_CITY_HUBS.mumbai;
 
-    const shipmentId = `DM-IN-${Math.floor(2100 + Math.random() * 7800)}`;
+    let shipmentId = `DM-IN-${Math.floor(2100 + Math.random() * 7800)}`;
+    while (await Shipment.exists({ shipmentId })) {
+      shipmentId = `DM-IN-${Math.floor(2100 + Math.random() * 7800)}`;
+    }
     const now = new Date();
-    const eta = new Date(now.getTime() + enriched.supplierLeadTimeDays * 86400000);
+    const eta = new Date(now.getTime() + effectiveLeadTimeDays * 86400000);
     const distanceKm = calculateRoadDistanceKm(originHub, destHub);
-    const estimatedCostInr = Math.round(qty * enriched.unitCostInr);
+    const estimatedCostInr = Math.round(qty * effectiveUnitCostInr);
 
     const shipment = await Shipment.create({
       shipmentId,
@@ -536,8 +649,9 @@ export async function createReplenishmentOrder(
       originLocation: toGeoLocationDetail(originHub),
       destinationLocation: toGeoLocationDetail(destHub),
       currentLocation: toGeoLocationDetail(originHub),
-      supplierName: enriched.supplierName,
-      isDemoSupplier: enriched.isDemoSupplier,
+      supplierId: effectiveSupplierId,
+      supplierName: effectiveSupplierName,
+      isDemoSupplier: chosenSupplier ? chosenSupplier.isDemoSupplier : enriched.isDemoSupplier,
       isDemo: false,
       datasetNamespace: 'user',
       isSimulatedGps: true,
@@ -596,12 +710,17 @@ export async function confirmInventoryReceipt(
   next: NextFunction
 ): Promise<void> {
   try {
-    const { shipmentId, receivedBy } = req.body as ConfirmReceiptInput;
-    const result = await confirmReplenishmentReceipt(shipmentId, receivedBy, getIo(req));
+    const { shipmentId, receivedBy, receivedQuantity } = req.body as ConfirmReceiptInput;
+    const result = await confirmReplenishmentReceipt(
+      shipmentId,
+      receivedBy,
+      getIo(req),
+      receivedQuantity
+    );
 
     res.status(200).json({
       success: true,
-      message: `Confirmed receipt of ${result.shipment.shipmentId} (+${result.shipment.quantity} ${result.inventory.quantityUnit}) into ${result.inventory.warehouse}.`,
+      message: `Confirmed receipt of ${result.shipment.shipmentId} (+${receivedQuantity ?? result.shipment.quantity} ${result.inventory.quantityUnit}) into ${result.inventory.warehouse}.`,
       data: result,
     });
   } catch (error) {
@@ -622,6 +741,107 @@ export async function listReplenishments(
     res.status(200).json({
       success: true,
       data: records,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function cancelReplenishmentOrder(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const rawId = req.params.shipmentId;
+    const shipmentId = (Array.isArray(rawId) ? rawId[0] : rawId).trim().toUpperCase();
+    const { reason } = req.body as CancelReplenishmentInput;
+
+    const existingShipment = await Shipment.findOne({ shipmentId });
+    const existingRep = await ReplenishmentRecord.findOne({
+      $or: [{ shipmentId }, { replenishmentId: shipmentId }],
+    });
+
+    if (!existingShipment && !existingRep) {
+      throw new AppError(404, 'REPLENISHMENT_NOT_FOUND', `Replenishment "${shipmentId}" not found.`);
+    }
+
+    if (
+      existingShipment?.status === 'Delivered' ||
+      existingShipment?.inventoryReceived ||
+      existingRep?.confirmedOnce ||
+      existingRep?.status === 'Received'
+    ) {
+      throw new AppError(
+        400,
+        'CANNOT_CANCEL_DELIVERED',
+        `Replenishment ${shipmentId} is already delivered/received and cannot be cancelled.`
+      );
+    }
+
+    const repTargetId = existingShipment?.targetInventoryProductId ?? existingRep?.inventoryProductId;
+    const supplierId = existingShipment?.supplierId ?? existingRep?.supplierId ?? null;
+    const supplierName = existingShipment?.supplierName ?? existingRep?.supplierName ?? '';
+
+    await ReplenishmentRecord.findOneAndUpdate(
+      { shipmentId: existingShipment?.shipmentId ?? existingRep!.shipmentId },
+      {
+        $set: {
+          status: 'Cancelled',
+          receivedQuantity: 0,
+          deliveryIssueRecorded: true,
+          issueNote: reason?.trim() || 'Replenishment order cancelled prior to delivery.',
+        },
+      },
+      { upsert: Boolean(existingRep) }
+    );
+
+    if (existingShipment) {
+      await Shipment.deleteOne({ _id: existingShipment._id });
+    }
+
+    const io = getIo(req);
+    if (existingShipment) {
+      emitShipmentEvent(io, 'shipment:deleted', {
+        id: existingShipment._id,
+        shipmentId: existingShipment.shipmentId,
+      });
+    }
+
+    if (repTargetId) {
+      const nextActive = await Shipment.findOne({
+        targetInventoryProductId: repTargetId,
+        status: { $in: ['Processing', 'Dispatched', 'In Transit', 'Delayed'] },
+      })
+        .sort({ estimatedDelivery: 1 })
+        .lean<IShipment>();
+
+      await InventoryItem.updateOne(
+        { productId: repTargetId },
+        {
+          $set: {
+            expectedNextReplenishmentDate: nextActive ? nextActive.estimatedDelivery : null,
+          },
+        }
+      );
+
+      emitInventoryEvent(io, 'inventory:updated', {
+        productId: repTargetId,
+        shipmentId,
+        source: 'shipment_sync',
+      });
+    }
+
+    emitSupplierEvent(io, {
+      supplierId,
+      supplierName,
+      reason: `Replenishment ${shipmentId} cancelled`,
+      source: 'inventory_sync',
+    });
+
+    res.status(200).json({
+      success: true,
+      message: `Replenishment ${shipmentId} marked Cancelled and removed from active incoming stock.`,
     });
   } catch (error) {
     next(error);

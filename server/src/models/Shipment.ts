@@ -57,6 +57,7 @@ export interface IShipment extends Document {
   destinationLocation?: GeoLocationDetail;
   currentLocation?: GeoLocationDetail;
   supplierName: string;
+  supplierId?: string | null;
   isDemoSupplier: boolean;
   isDemo: boolean;
   datasetNamespace: string;
@@ -71,6 +72,7 @@ export interface IShipment extends Document {
   targetInventoryProductId?: string | null;
   targetWarehouse?: string | null;
   inventoryReceived?: boolean;
+  deliveredQuantity?: number | null;
   trackingHistory: TrackingHistoryEntry[];
   createdAt: Date;
   updatedAt: Date;
@@ -215,6 +217,13 @@ const shipmentSchema = new Schema<IShipment>(
       required: true,
       trim: true,
     },
+    supplierId: {
+      type: String,
+      default: null,
+      trim: true,
+      uppercase: true,
+      index: true,
+    },
     isDemoSupplier: {
       type: Boolean,
       default: false,
@@ -285,6 +294,11 @@ const shipmentSchema = new Schema<IShipment>(
     inventoryReceived: {
       type: Boolean,
       default: false,
+    },
+    deliveredQuantity: {
+      type: Number,
+      default: null,
+      min: [0, 'Delivered quantity must be >= 0'],
     },
     trackingHistory: {
       type: [trackingHistorySchema],

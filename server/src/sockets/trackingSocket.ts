@@ -143,6 +143,34 @@ export function emitInventoryEvent(
   io.emit(eventType, payload);
 }
 
+export type SupplierSocketEventName = 'supplier:updated';
+
+export interface SupplierSocketPayload {
+  eventId: string;
+  eventType: SupplierSocketEventName;
+  timestamp: string;
+  supplierId?: string | null;
+  supplierName?: string;
+  reason?: string;
+  source?: 'api' | 'shipment_sync' | 'inventory_sync' | 'simulator';
+}
+
+export function emitSupplierEvent(
+  io: SocketIOServer | undefined,
+  data: Omit<SupplierSocketPayload, 'eventId' | 'eventType' | 'timestamp'>
+): void {
+  if (!io) return;
+
+  const payload: SupplierSocketPayload = {
+    eventId: crypto.randomUUID(),
+    eventType: 'supplier:updated',
+    timestamp: new Date().toISOString(),
+    ...data,
+  };
+
+  io.emit('supplier:updated', payload);
+}
+
 export function emitSimulationState(
   io: SocketIOServer | undefined,
   state: SimulationStateSnapshot

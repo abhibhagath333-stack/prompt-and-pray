@@ -5,7 +5,7 @@ import {
   SUPPLIER_PRESETS,
   toGeoLocationDetail,
 } from '@/lib/hubs';
-import { fetchInventoryList } from '@/lib/api';
+import { fetchInventoryList, fetchSuppliers } from '@/lib/api';
 import type { InventoryItemRecord } from '@/types/inventory';
 import {
   DELAY_RISK_LEVELS,
@@ -74,6 +74,9 @@ export function ShipmentFormDialog({
   );
   const [targetInventoryProductId, setTargetInventoryProductId] = useState('');
   const [inventoryOptions, setInventoryOptions] = useState<InventoryItemRecord[]>([]);
+  const [supplierOptions, setSupplierOptions] = useState<
+    Array<{ supplierName: string; isDemoSupplier: boolean; status: string }>
+  >(SUPPLIER_PRESETS.map((name) => ({ supplierName: name, isDemoSupplier: true, status: 'Active' })));
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -83,6 +86,19 @@ export function ShipmentFormDialog({
     void fetchInventoryList({ limit: 50 })
       .then((res) => setInventoryOptions(res.items))
       .catch(() => setInventoryOptions([]));
+    void fetchSuppliers()
+      .then((res) => {
+        if (res.suppliers.length > 0) {
+          setSupplierOptions(
+            res.suppliers.map((s) => ({
+              supplierName: s.supplierName,
+              isDemoSupplier: s.isDemoSupplier,
+              status: s.status,
+            }))
+          );
+        }
+      })
+      .catch(() => undefined);
 
     if (editingShipment) {
       setShipmentType(editingShipment.shipmentType || 'customer_delivery');
@@ -186,7 +202,9 @@ export function ShipmentFormDialog({
       quantityUnit,
       estimatedValueInr: valueInr,
       supplierName: supplierName.trim(),
-      isDemoSupplier: SUPPLIER_PRESETS.includes(supplierName.trim()),
+      isDemoSupplier:
+        supplierOptions.find((s) => s.supplierName === supplierName.trim())?.isDemoSupplier ??
+        SUPPLIER_PRESETS.includes(supplierName.trim()),
       origin: origin.trim(),
       destination: destination.trim(),
       originCoordinates: { lat: oLat, lng: oLng },
@@ -327,18 +345,24 @@ export function ShipmentFormDialog({
 
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-slate-700">
-              Supplier <span className="text-muted-foreground">(Fictional Demo Supplier)</span>
+              Supplier <span className="text-muted-foreground">(Synced with Supplier Scorecard)</span>
             </label>
             <select
               value={supplierName}
               onChange={(e) => setSupplierName(e.target.value)}
               className="h-9 w-full rounded-md border border-input bg-white px-3 text-sm"
             >
-              {SUPPLIER_PRESETS.map((s) => (
-                <option key={s} value={s}>
-                  {s} (Demo Supplier)
+              {supplierOptions.map((s) => (
+                <option key={s.supplierName} value={s.supplierName}>
+                  {s.supplierName}
+                  {s.isDemoSupplier ? ' (Demo)' : ''}
+                  {s.status !== 'Active' ? ` [${s.status}]` : ''}
                 </option>
               ))}
+              {supplierName &&
+                !supplierOptions.some((s) => s.supplierName === supplierName) && (
+                  <option value={supplierName}>{supplierName}</option>
+                )}
             </select>
           </div>
 

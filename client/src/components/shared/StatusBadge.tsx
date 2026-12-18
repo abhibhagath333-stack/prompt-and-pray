@@ -6,6 +6,7 @@ import type {
   ShipmentStatus,
 } from '@/types/shipment';
 import type { InventoryRiskCategory } from '@/types/inventory';
+import type { SupplierPerformanceStatus, SupplierStatus } from '@/types/supplier';
 
 export function ShipmentStatusBadge({ status }: { status: ShipmentStatus }) {
   switch (status) {
@@ -146,5 +147,55 @@ export function InventoryRiskBadge({ status }: { status: InventoryRiskCategory }
           Stockout Predicted
         </Badge>
       );
+  }
+}
+
+export function SupplierPerformanceBadge({ status }: { status: SupplierPerformanceStatus }) {
+  switch (status) {
+    case 'Excellent':
+      return (
+        <Badge variant="success">
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+          Excellent
+        </Badge>
+      );
+    case 'Good':
+      return (
+        <Badge variant="info">
+          <span className="h-1.5 w-1.5 rounded-full bg-blue-600" />
+          Good
+        </Badge>
+      );
+    case 'Moderate':
+      return (
+        <Badge variant="warning">
+          <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+          Moderate
+        </Badge>
+      );
+    case 'Needs Improvement':
+      return (
+        <Badge variant="danger">
+          <span className="h-1.5 w-1.5 rounded-full bg-red-600" />
+          Needs Improvement
+        </Badge>
+      );
+    case 'INSUFFICIENT DATA':
+      return (
+        <Badge variant="secondary" className="font-mono text-[10px]">
+          INSUFFICIENT DATA
+        </Badge>
+      );
+  }
+}
+
+export function SupplierStatusBadge({ status }: { status: SupplierStatus }) {
+  switch (status) {
+    case 'Active':
+      return <Badge variant="success">Active</Badge>;
+    case 'On Hold':
+      return <Badge variant="warning">On Hold</Badge>;
+    case 'Inactive':
+      return <Badge variant="secondary">Inactive</Badge>;
   }
 }

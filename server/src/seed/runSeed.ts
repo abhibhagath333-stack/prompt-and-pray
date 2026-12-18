@@ -3,6 +3,7 @@ import { connectDatabase, getDatabaseStatus } from '../config/db.js';
 import { Shipment, type IShipment } from '../models/Shipment.js';
 import { InventoryItem, type IInventoryItem } from '../models/InventoryItem.js';
 import { ReplenishmentRecord, type IReplenishmentRecord } from '../models/ReplenishmentRecord.js';
+import { Supplier, type ISupplier } from '../models/Supplier.js';
 import { ExceptionRecord } from '../models/ExceptionRecord.js';
 import {
   INDIA_DEMO_NAMESPACE,
@@ -10,6 +11,7 @@ import {
   generateIndianSeedShipments,
 } from './seedShipments.js';
 import { generateIndianSeedInventory } from './seedInventory.js';
+import { generateIndianSeedSuppliers } from './seedSuppliers.js';
 
 export interface SeedExecutionSummary {
   removedLegacyUsRecords: number;
@@ -19,6 +21,7 @@ export interface SeedExecutionSummary {
   insertedInventoryRecords: number;
   existingInventoryUntouched: number;
   insertedReplenishments: number;
+  insertedSuppliers: number;
 }
 
 export async function seedIndianDemoDataset(options?: {
@@ -30,7 +33,24 @@ export async function seedIndianDemoDataset(options?: {
     replenishmentShipments,
     replenishmentRecords,
   } = generateIndianSeedInventory();
-  const allDemoShipments = [...freshShipments, ...replenishmentShipments];
+  const { suppliers, historicalReplenishments } = generateIndianSeedSuppliers();
+
+  const supplierIdByName = new Map(
+    suppliers.map((sup) => [sup.normalizedName, sup.supplierId])
+  );
+  const attachSupplierId = <T extends { supplierName: string; supplierId?: string | null }>(
+    doc: T
+  ): T => ({
+    ...doc,
+    supplierId: doc.supplierId ?? supplierIdByName.get(doc.supplierName.trim().toLowerCase()) ?? null,
+  });
+
+  const allDemoShipments = [...freshShipments, ...replenishmentShipments].map(attachSupplierId);
+  const enrichedInventoryItems = inventoryItems.map(attachSupplierId);
+  const allDemoReplenishments = [
+    ...replenishmentRecords.map(attachSupplierId),
+    ...historicalReplenishments,
+  ];
   const refreshDemo = options?.refreshDemo ?? false;
 
   // 1. Safely migrate / remove ONLY old US demo seed records (DM-SHP-1001..1018) and their alerts.
@@ -79,7 +99,7 @@ export async function seedIndianDemoDataset(options?: {
   let existingInventoryUntouched = 0;
 
   if (refreshDemo) {
-    for (const item of inventoryItems) {
+    for (const item of enrichedInventoryItems) {
       const exists = await InventoryItem.findOne({ productId: item.productId }).lean<IInventoryItem>();
       if (!exists) {
         await InventoryItem.create(item);
@@ -91,7 +111,7 @@ export async function seedIndianDemoDataset(options?: {
     }
   } else {
     const invBulk = await InventoryItem.bulkWrite(
-      inventoryItems.map((item) => ({
+      enrichedInventoryItems.map((item) => ({
         updateOne: {
           filter: { productId: item.productId },
           update: { $setOnInsert: item },
@@ -100,13 +120,40 @@ export async function seedIndianDemoDataset(options?: {
       }))
     );
     insertedInventoryRecords = invBulk.upsertedCount;
-    existingInventoryUntouched = inventoryItems.length - insertedInventoryRecords;
+    existingInventoryUntouched = enrichedInventoryItems.length - insertedInventoryRecords;
   }
 
-  // 4. Idempotently seed ReplenishmentRecord links
+  // 4. Idempotently seed Supplier master records without duplicating existing suppliers
+  let insertedSuppliers = 0;
+  if (refreshDemo) {
+    for (const sup of suppliers) {
+      const exists = await Supplier.findOne({
+        $or: [{ supplierId: sup.supplierId }, { normalizedName: sup.normalizedName }],
+      }).lean<ISupplier>();
+      if (!exists) {
+        await Supplier.create(sup);
+        insertedSuppliers += 1;
+      } else if (exists.datasetNamespace === INDIA_DEMO_NAMESPACE || exists.isDemo) {
+        await Supplier.updateOne({ _id: exists._id }, { $set: sup });
+      }
+    }
+  } else {
+    const supBulk = await Supplier.bulkWrite(
+      suppliers.map((sup) => ({
+        updateOne: {
+          filter: { supplierId: sup.supplierId },
+          update: { $setOnInsert: sup },
+          upsert: true,
+        },
+      }))
+    );
+    insertedSuppliers = supBulk.upsertedCount;
+  }
+
+  // 5. Idempotently seed ReplenishmentRecord links & historical completed orders
   let insertedReplenishments = 0;
   if (refreshDemo) {
-    for (const rep of replenishmentRecords) {
+    for (const rep of allDemoReplenishments) {
       const exists = await ReplenishmentRecord.findOne({ shipmentId: rep.shipmentId }).lean<IReplenishmentRecord>();
       if (!exists) {
         await ReplenishmentRecord.create(rep);
@@ -117,7 +164,7 @@ export async function seedIndianDemoDataset(options?: {
     }
   } else {
     const repBulk = await ReplenishmentRecord.bulkWrite(
-      replenishmentRecords.map((rep) => ({
+      allDemoReplenishments.map((rep) => ({
         updateOne: {
           filter: { shipmentId: rep.shipmentId },
           update: { $setOnInsert: rep },
@@ -140,6 +187,7 @@ export async function seedIndianDemoDataset(options?: {
     insertedInventoryRecords,
     existingInventoryUntouched,
     insertedReplenishments,
+    insertedSuppliers,
   };
 }
 
@@ -157,6 +205,7 @@ async function runSeed(): Promise<void> {
     console.log(
       `[CHAIN SIGHT Seed] Idempotent India seed complete: ` +
         `shipmentsInserted=${summary.insertedDemoRecords}, ` +
+        `suppliersInserted=${summary.insertedSuppliers}, ` +
         `inventoryInserted=${summary.insertedInventoryRecords}, ` +
         `replenishmentsInserted=${summary.insertedReplenishments}, ` +
         `removedLegacyUS=${summary.removedLegacyUsRecords}, ` +
